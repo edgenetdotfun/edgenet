@@ -60,7 +60,7 @@ function header() {
   const w = wallet.state();
   return `<header class="top">
     <a class="brand" href="/">${logoImg()}<span>${esc(BRAND.name)}</span></a>
-    <nav><a href="/explore">Explore</a><a href="/launch">Launch</a><a href="/gallery">Gallery</a><a href="/id">Quantum ID</a><a href="/" data-go="how">How it works</a><a href="/" data-go="inside">Inside a block</a><a href="/stats">Stats</a><a href="/docs">Docs</a></nav>
+    <nav><a href="/explore">Explore</a><a href="/launch">Launch</a><a href="/gallery">Gallery</a><a href="/id">Quantum ID</a><a href="/" data-go="inside">Inside a block</a><a href="/stats">Stats</a><a href="/docs">Docs</a></nav>
     <div class="right">
       ${config?.official?.mint ? `<button class="ca" data-copy="${esc(config.official.mint)}"><b>CA</b> ${short(config.official.mint)}</button>` : ''}
       ${BRAND.x ? `<a class="icon" href="${esc(BRAND.x)}" target="_blank" rel="noopener" aria-label="X"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg></a>` : ''}
