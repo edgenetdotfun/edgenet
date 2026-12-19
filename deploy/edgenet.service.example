@@ -1,0 +1,28 @@
+# systemd unit for the Edgenet server. Copy to /etc/systemd/system/edgenet.service and adjust the paths.
+# Secrets (SOLANA_RPC with an API key, PINATA_JWT) go in the EnvironmentFile, mode 0600:
+# unit files are world-readable, so never put a secret on an Environment= line.
+[Unit]
+Description=Edgenet (api, site and Edgenet painter)
+After=network.target
+
+[Service]
+Type=simple
+User=edgenet
+WorkingDirectory=/opt/edgenet
+ExecStart=/usr/bin/node /opt/edgenet/api/server.mjs
+EnvironmentFile=/etc/edgenet/api.env
+Environment=NODE_ENV=production
+Environment=PORT=5610
+Environment=PUBLIC_URL=https://example.com
+Environment=DB_PATH=/var/lib/edgenet/edgenet.db
+Environment=PAINTER_SEED_FILE=/var/lib/edgenet/keys/painter.seed
+Environment=GRIND_BIN=/opt/edgenet/bin/edgepad-grind
+Environment=VANITY_DIR=/var/lib/edgenet/vanity-incoming
+Environment=VANITY_THREADS=1
+Environment=VANITY_TARGET=30
+Nice=10
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

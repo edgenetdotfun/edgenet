@@ -1,0 +1,21 @@
+// Bundles web/src into web/dist with content-hashed names (index.html is never cached, assets forever).
+import { build } from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const dist = path.join(root, 'web', 'dist');
+fs.rmSync(dist, { recursive: true, force: true });
+fs.mkdirSync(path.join(dist, 'assets'), { recursive: true });
+const { imageToGrid } = await import('../lib/paint.js');
+fs.writeFileSync(path.join(root, 'web/src/demo.json'), JSON.stringify((await imageToGrid(fs.readFileSync(path.join(root, 'web/public/logo.png')))).rows));
+const r = await build({ entryPoints: [path.join(root, 'web/src/main.js')], bundle: true, minify: true, format: 'esm', target: 'es2022', write: false });
+const js = r.outputFiles[0].contents;
+const css = fs.readFileSync(path.join(root, 'web/src/style.css'));
+const h = (b) => createHash('sha256').update(b).digest('hex').slice(0, 10);
+const jsName = `app-${h(js)}.js`, cssName = `style-${h(css)}.css`;
+fs.writeFileSync(path.join(dist, 'assets', jsName), js);
+fs.writeFileSync(path.join(dist, 'assets', cssName), css);
+fs.writeFileSync(path.join(dist, 'index.html'), fs.readFileSync(path.join(root, 'web/index.html'), 'utf8').replace('__JS__', jsName).replace('__CSS__', cssName));
+for (const f of fs.readdirSync(path.join(root, 'web/public'))) fs.copyFileSync(path.join(root, 'web/public', f), path.join(dist, f));
+console.log(`built ${jsName} (${js.length} B), ${cssName}`);

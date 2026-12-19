@@ -1,0 +1,21 @@
+# dependencies and build output
+node_modules/
+web/dist/
+tools/grind/target/
+
+# local data: the SQLite database, logos, vanity keys
+data/
+keys/
+e2e/ledger/
+
+# secrets: never commit these
+.env
+.env.*
+!.env.example
+*.seed
+*keypair*.json
+
+# local preview data
+web/src/demo.json
+
+.DS_Store

@@ -1,0 +1,65 @@
+// One SQLite file (node:sqlite, no native build).
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ROOT, env } from './env.mjs';
+
+export const DB_PATH = env('DB_PATH', path.join(ROOT, 'data', 'edgepaint.db'));
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+export const db = new DatabaseSync(DB_PATH);
+db.exec('PRAGMA busy_timeout = 5000;');
+db.exec('PRAGMA journal_mode = WAL;');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS launches (
+  mint TEXT PRIMARY KEY,
+  launcher TEXT NOT NULL,          -- the wallet that paid and signed the pump.fun create
+  name TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  description TEXT,
+  image TEXT,                      -- our own copy: /api/logos/<hash>.<ext>
+  metadata_uri TEXT NOT NULL,
+  socials_json TEXT NOT NULL DEFAULT '{}',
+  holder_rewards INTEGER NOT NULL DEFAULT 1,
+  tx_hash TEXT,                    -- sha256 of the prepared message: submit relays only that transaction
+  mint_secret TEXT,                -- the mint keypair until the coin exists (then deleted)
+  status TEXT NOT NULL,            -- prepared | created | live | failed
+  sig TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  live_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  -- the painting on Edgenet
+  paint_seq INTEGER,               -- place in line, given when the coin goes live (1, 2, 3 …)
+  paint_status TEXT,               -- queued | sent | painted | failed (NULL until live)
+  paint_grid TEXT,                 -- the emoji rows, newline-joined (what the memo carries under its header)
+  paint_tx TEXT,                   -- Edgenet transaction id
+  paint_slot INTEGER,              -- the Edgenet block (slot) it landed in
+  paint_alone INTEGER,             -- 1 when ours was the only transaction in that block
+  paint_bytes INTEGER,             -- the transaction's size
+  paint_last_valid INTEGER,        -- block height after which an unlanded send is expired
+  paint_tries INTEGER NOT NULL DEFAULT 0,
+  paint_error TEXT,
+  painted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS launches_status ON launches(status, live_at);
+CREATE INDEX IF NOT EXISTS launches_paint ON launches(paint_status, paint_seq);
+CREATE UNIQUE INDEX IF NOT EXISTS launches_seq ON launches(paint_seq) WHERE paint_seq IS NOT NULL;
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+`);
+// later columns (each added once to an existing database)
+// pair_mint: the token a coin is paired with (null = SOL), e.g. $EDGE once it is live;
+// pair_symbol: its ticker when the launch was prepared (any pump.fun pair)
+// message: the deployer's message for Edgenet; message_sign: they asked to sign it with their wallet;
+// message_sig: that ed25519 signature (base58), checked at submit; message_hidden: taken off edgenet.fun (stays on Edgenet)
+for (const [col, def] of [['dev_buy_lamports', "TEXT NOT NULL DEFAULT '0'"], ['pair_mint', 'TEXT'], ['pair_symbol', 'TEXT'],
+  ['message', 'TEXT'], ['message_sign', 'INTEGER NOT NULL DEFAULT 0'], ['message_sig', 'TEXT'], ['message_hidden', 'INTEGER NOT NULL DEFAULT 0']]) {
+  if (!db.prepare('PRAGMA table_info(launches)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE launches ADD COLUMN ${col} ${def}`);
+}
+
+export const now = () => Date.now();
+export const one = (sql, ...params) => db.prepare(sql).get(...params);
+export const all = (sql, ...params) => db.prepare(sql).all(...params);
+export const run = (sql, ...params) => db.prepare(sql).run(...params);
+export const getKv = (k, fallback = null) => { const r = one('SELECT value FROM kv WHERE key = ?', k); return r ? JSON.parse(r.value) : fallback; };
+export const setKv = (k, v) => run('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', k, JSON.stringify(v));
