@@ -64,6 +64,10 @@ export function issueKey(launcher) {
   return row ? Keypair.fromSecretKey(Buffer.from(row.secret, 'base64')) : null;
 }
 export const markLaunched = (pubkey) => run("UPDATE vanity SET state = 'launched' WHERE pubkey = ?", pubkey);
+/** Does `launcher` hold a reserved key right now (issued, not launched, reservation running)? */
+export const holds = (launcher) => Boolean(one("SELECT 1 AS x FROM vanity WHERE state = 'issued' AND launcher = ? AND issued_at > ?", launcher, now() - RESERVATION_MS));
+/** A key that chain state makes unusable (an account already at its address) is never issued again. */
+export const retire = (pubkey) => run("UPDATE vanity SET state = 'retired' WHERE pubkey = ? AND state = 'issued'", pubkey);
 
 /**
  * Keys whose reservation passed without a launch go back to the pool. Never one with a launch that was sent (a sig),

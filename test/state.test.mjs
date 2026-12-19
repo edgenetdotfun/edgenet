@@ -72,4 +72,21 @@ test('a failed painting is put back in line later, and not forever', () => {
   assert.equal(one('SELECT paint_status FROM launches WHERE mint = ?', mint).paint_status, 'failed', 'after the last revival it stays failed');
 });
 
+test('a blocked address is retired and the wallet gets another; holds() follows the reservation', () => {
+  run("DELETE FROM vanity");
+  const a = Keypair.generate(), b = Keypair.generate();
+  for (const k of [a, b]) run("INSERT INTO vanity (pubkey, secret, state, created_at) VALUES (?, ?, 'fresh', ?)", k.publicKey.toBase58(), Buffer.from(k.secretKey).toString('base64'), now() + (k === a ? 0 : 1));
+  const wallet = Keypair.generate().publicKey.toBase58();
+  assert.equal(vanity.holds(wallet), false);
+  const first = vanity.issueKey(wallet).publicKey.toBase58();
+  assert.equal(vanity.holds(wallet), true);
+  assert.equal(vanity.issueKey(wallet).publicKey.toBase58(), first, 'the same wallet keeps its address');
+  vanity.retire(first);
+  assert.equal(vanity.holds(wallet), false);
+  const second = vanity.issueKey(wallet).publicKey.toBase58();
+  assert.notEqual(second, first, 'a retired address is never issued again');
+  vanity.markLaunched(second);
+  assert.equal(vanity.holds(wallet), false, 'a sent launch stops counting at once');
+});
+
 test.after(() => db.close());

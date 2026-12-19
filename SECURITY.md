@@ -9,8 +9,9 @@ want credit.
 ## What the code guarantees
 
 - **Wallets sign only what the user asked for.** Before a wallet is asked to sign a launch or a claim, the browser
-  decodes the transaction and refuses it unless it contains only the instructions that action needs, with your wallet as
-  the only payer and SOL spent no higher than the dev buy you entered ([lib/txcheck.js](lib/txcheck.js), tested in
+  decodes the transaction and refuses it unless it contains only the instructions that action needs: your wallet as the
+  only payer, SOL spent no higher than the dev buy you entered and moved only into your own accounts, the dev buy buying
+  the new token into your wallet with a minimum amount out, and no more token accounts created than the action needs ([lib/txcheck.js](lib/txcheck.js), tested in
   [test/txcheck.test.mjs](test/txcheck.test.mjs)). The server then relays only a transaction whose message hash it
   prepared.
 - **No custody.** The server never holds user funds or user keys.
@@ -18,12 +19,17 @@ want credit.
   transparency log's roots are anchored on Solana mainnet, and the raw signed transactions are archived
   (`GET /api/log/archive`).
 
+The transaction check protects against a tampered or faulty API response. It ships in the page the same server serves,
+so it cannot protect against someone who controls the web server itself: for that, compare the served code with this
+repository, and always read what your wallet shows before approving.
+
 ## Abuse limits
 
 - Every POST route is rate-limited per IP before its body is read; bodies are capped at 64 KB (8 MB only where a logo
   is uploaded).
-- One IP can prepare launches for at most three different wallets an hour, and a vanity address that is not launched
-  goes back to the pool after its 15-minute reservation, so unlaunched requests cannot drain it.
+- Launching is not capped. Holding addresses is: one client (an IPv4 address, or an IPv6 /64) can have at most three
+  wallets with an unsent launch at a time. A vanity address that is not launched goes back to the pool after its
+  15-minute reservation, and one found blocked on chain is retired, so unsent requests cannot drain the pool.
 - A new prepare for a wallet never cancels one that wallet is still signing.
 - Text written to Edgenet (deployer messages, guestbooks, announcements) cannot contain links.
 - Pages are served with a strict Content-Security-Policy and `frame-ancestors 'none'`.

@@ -208,11 +208,14 @@ npm test
 Unit tests cover:
 
 - the transaction check: real launch and claim transactions the server built pass, and tampered copies (an added token
-  transfer, a SOL transfer, another program, a bigger dev buy, another payer or rewards choice) are refused;
+  transfer, SOL sent to someone else, a dev buy into another account or with no minimum, extra token accounts, another
+  program, a bigger dev buy, another payer or rewards choice) are refused;
 - the Merkle log: inclusion and consistency proofs, and a rewritten history failing;
 - the Reed-Solomon code: every *k*-subset of shards rebuilds the file;
 - ML-DSA-44 transaction signing and verification;
 - launch form validation, the link filter, and pump.fun curve pricing;
+- launch state: a re-prepared launch keeps the one being signed, unused and blocked addresses, painting retries, and
+  per-client grouping of IPv6 addresses;
 - the record formats.
 
 [CI](.github/workflows/ci.yml) runs them on Node 22 and 24, builds the site, and builds the grinder.
@@ -243,8 +246,9 @@ log's checkpoints are only valid under that key.
   message hash. Submit relays only a transaction the server prepared for that wallet, unchanged.
 - **The browser checks before the wallet signs.** [lib/txcheck.js](lib/txcheck.js) decodes the prepared transaction
   and refuses it unless every instruction is one a launch (or a claim) needs: your wallet as the only payer, the token
-  name, ticker and rewards choice you entered, SOL spent no higher than your dev buy, no token transfers or approvals
-  from your accounts, and no other programs. You do not have to trust the server for what you sign.
+  name, ticker and rewards choice you entered, SOL spent no higher than your dev buy and only into your own accounts,
+  the dev buy landing in your wallet with a minimum amount out, no token transfers or approvals
+  from your accounts, and no other programs. A tampered or faulty server response cannot get anything else signed.
 - **Claims pay only the claimer.** A creator-fee claim moves fees from pump.fun's vaults to the claiming wallet, which
   is also the fee payer and the only signer.
 - **No custody.** The server never holds user funds. Its own keys are the Edgenet painter (free test SOL), the

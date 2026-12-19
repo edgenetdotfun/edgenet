@@ -334,6 +334,11 @@ async function prepareFor(launcher, body) {
   if (sim?.value?.err) {
     const why = JSON.stringify(sim.value.err), logs = (sim.value.logs || []).join(' ');
     console.error(`[launch] prepare simulation failed for ${m}: ${why} ${(sim.value.logs || []).slice(-3).join(' | ').slice(0, 300)}`);
+    // something already sits at the new token's address (taken() missed it): retire the key so the next try gets another
+    if (new RegExp(`${m}.{0,40}already in use|already in use.{0,40}${m}`).test(logs)) {
+      vanity.retire(m);
+      throw new ApiError('That token address could not be used. Press launch again for a new one. Nothing was sent.', 409);
+    }
     throw new ApiError(/InsufficientFunds|insufficient lamports/i.test(why + logs) ? 'This launch would be refused on chain: the wallet does not hold enough SOL for it. Nothing was sent.' : `This launch would be refused on chain (${why.slice(0, 120)}). Nothing was sent.`, 400);
   }
   // checked AGAIN with no await between the check and the insert (sqlite is synchronous)

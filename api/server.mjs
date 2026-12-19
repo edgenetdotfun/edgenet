@@ -17,6 +17,7 @@ import { all, getKv } from './db.mjs';
 import * as painter from './painter.mjs';
 import * as official from './official.mjs';
 import * as vanity from './vanity.mjs';
+import { ipKey } from './ip.mjs';
 import * as edge from '../lib/edge.js';
 import { imageToGrid, animationFrames, COLS, ROWS } from '../lib/paint.js';
 
@@ -60,17 +61,20 @@ const routes = [];
 /** opts.limit = [bucket, requests, window ms], checked BEFORE the body is read; opts.maxBody in bytes. */
 const route = (method, pattern, fn, opts = {}) => routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), fn, ...opts });
 
-// One IP may prepare launches for a few different wallets an hour: a fresh wallet per request would take a new
-// `edge` address from the pool each time.
-const prepWallets = new Map();
-function limitWallets(ip, wallet, max = 3, windowMs = 3_600_000) {
-  const t = Date.now(), e = prepWallets.get(ip);
-  const cur = e && t - e.start < windowMs ? e : { start: t, wallets: new Set() };
-  if (!cur.wallets.has(wallet) && cur.wallets.size >= max) throw new ApiError('Too many different wallets from here. Try again in an hour.', 429);
-  cur.wallets.add(wallet);
-  prepWallets.set(ip, cur);
+// Launching is not capped: a launch that is sent frees its `edge` address at once. What is capped is HOLDING addresses
+// without launching: one IP may have at most a few wallets with an unsent reservation (15 minutes each) at a time,
+// so fresh wallet after fresh wallet cannot empty the pool. A wallet is counted for a minute after it asks even before
+// its reservation exists, so parallel requests cannot slip past.
+const holders = new Map(); // ip → Map(wallet → last prepare ms)
+function limitHolds(ip, wallet, max = 3) {
+  const t = Date.now(), m = holders.get(ip) || new Map();
+  for (const [w, at] of m) if (t - at > 16 * 60_000 || (t - at > 60_000 && !vanity.holds(w))) m.delete(w);
+  if (!m.has(wallet) && m.size >= max) throw new ApiError('Too many unsent launches from here. Send one, or try again in 15 minutes.', 429);
+  m.set(wallet, t);
+  holders.set(ip, m);
 }
-setInterval(() => { const t = Date.now(); for (const [k, e] of prepWallets) if (t - e.start > 3_600_000) prepWallets.delete(k); }, 600_000).unref();
+setInterval(() => { const t = Date.now(); for (const [k, m] of holders) { for (const [w, at] of m) if (t - at > 16 * 60_000) m.delete(w); if (!m.size) holders.delete(k); } }, 600_000).unref();
+
 
 route('GET', '/api/config', async ({ query }) => ({
   launchReady: launch.configured(),
@@ -148,11 +152,11 @@ route('POST', '/api/paint/preview', async ({ body }) => {
   const [g, anim] = await Promise.all([imageToGrid(img.bytes), animationFrames(img.bytes).catch(() => null)]);
   return { rows: g.rows, frames: anim?.frames || null, delayMs: anim?.delayMs || null };
 }, { limit: ['preview', 60, 600_000], maxBody: IMAGE_BODY });
-route('POST', '/api/launch/prepare', async ({ body, ip }) => { limitWallets(ip, String(body.wallet || '')); return launch.prepare(body); }, { limit: ['prepare', 10, 3_600_000], maxBody: IMAGE_BODY });
+route('POST', '/api/launch/prepare', async ({ body, ip }) => { limitHolds(ip, String(body.wallet || '')); return launch.prepare(body); }, { limit: ['prepare', 60, 600_000], maxBody: IMAGE_BODY });
 route('GET', '/api/rewards', async ({ query, ip }) => { limit(ip, 'rewards', 240, 600_000); return rewards.view(await rewards.state(String(query.get('wallet') || ''))); });
 route('POST', '/api/rewards/prepare', async ({ body }) => rewards.prepare(String(body.wallet || ''), body.key), { limit: ['rewardsprep', 20, 600_000] });
 route('POST', '/api/rewards/submit', async ({ body }) => rewards.submit({ wallet: String(body.wallet || ''), transaction: body.transaction }), { limit: ['rewardssend', 30, 600_000] });
-route('POST', '/api/launch/submit', async ({ body }) => launch.submit(body), { limit: ['submit', 20, 3_600_000] });
+route('POST', '/api/launch/submit', async ({ body }) => launch.submit(body), { limit: ['submit', 60, 600_000] });
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.json': 'application/json', '.txt': 'text/plain', '.woff2': 'font/woff2' };
 // The page loads only its own scripts; the browser's verification talks to Edgenet and two mainnet RPCs directly.
@@ -180,7 +184,7 @@ function serveStatic(req, res, pathname) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
-  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?';
+  const ip = ipKey((req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?');
   try {
     if (url.pathname.startsWith('/api/logos/')) { if (!images.serveLogo(res, url.pathname.slice('/api/logos/'.length))) send(res, 404, 'Not found'); return; }
     for (const r of routes) {
