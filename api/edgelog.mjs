@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS edge_anchors (
   slot INTEGER, last_valid INTEGER, tries INTEGER NOT NULL DEFAULT 0, error TEXT, at INTEGER
 );
 `);
+// raw: the signed transaction itself (base64), kept so the log and every signature stay checkable even if Edgenet,
+// a test cluster, is ever reset: ML-DSA-44 verifies offline, and the mainnet anchors pin the log's roots
+if (!db.prepare('PRAGMA table_info(edge_log)').all().some((c) => c.name === 'raw')) db.exec('ALTER TABLE edge_log ADD COLUMN raw TEXT');
 
 const PUBLIC_URL = env('PUBLIC_URL', 'https://edgenet.fun');
 const LOG_EVERY_MS = num('LOG_EVERY_MS', 3_600_000);
@@ -74,7 +77,22 @@ async function leafOf(tx) {
   const raw = Uint8Array.from(Buffer.from(Array.isArray(t.transaction) ? t.transaction[0] : t.transaction, 'base64'));
   const v = verifyTxBytes(raw);
   if (!v.ok) throw new Error(`tx ${tx} does not verify`);
-  return { leaf: leafHash(v.message), slot: t.slot };
+  return { leaf: leafHash(v.message), slot: t.slot, raw: Buffer.from(raw).toString('base64') };
+}
+
+/** Older leaves, logged before raw bytes were kept, get theirs a few at a time (checked against their leaf hash). */
+async function backfillRaw(max = 10) {
+  for (const r of all('SELECT tx, leaf FROM edge_log WHERE raw IS NULL ORDER BY idx LIMIT ?', max)) {
+    try {
+      const l = await leafOf(r.tx);
+      if (l && toHex(l.leaf) === r.leaf) run('UPDATE edge_log SET raw = ? WHERE tx = ?', l.raw, r.tx);
+    } catch {}
+  }
+}
+
+/** The archive: signed transactions in log order, for anyone keeping their own copy. */
+export function archivePage(from = 0, limit = 50) {
+  return all('SELECT idx, tx, kind, slot, leaf, raw FROM edge_log WHERE idx >= ? ORDER BY idx LIMIT ?', Math.max(0, from | 0), Math.min(200, Math.max(1, limit | 0)));
 }
 
 // a tx Edgenet does not serve (yet) or that does not verify is retried later with a growing wait, and never blocks the
@@ -90,7 +108,7 @@ export async function append() {
     if (!l) { defer(c.tx); continue; }
     deferred.delete(c.tx);
     const idx = size();
-    run('INSERT INTO edge_log (idx, tx, kind, ref, slot, leaf, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)', idx, c.tx, c.kind, c.ref, l.slot, toHex(l.leaf), now());
+    run('INSERT INTO edge_log (idx, tx, kind, ref, slot, leaf, raw, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', idx, c.tx, c.kind, c.ref, l.slot, toHex(l.leaf), l.raw, now());
     loadLeaves().push(l.leaf);
     added++;
   }
@@ -219,7 +237,7 @@ export function start() {
   const loop = async () => {
     if (busy) return;
     busy = true;
-    try { await append(); await enqueueCheckpoint(); await anchorTick(); } catch (e) { log(e.message); } finally { busy = false; }
+    try { await append(); await enqueueCheckpoint(); await anchorTick(); await backfillRaw(); } catch (e) { log(e.message); } finally { busy = false; }
   };
   setInterval(loop, num('LOG_POLL_MS', 20_000));
   setTimeout(loop, 15_000);

@@ -13,6 +13,7 @@ import * as records from './records.mjs';
 import * as edgelog from './edgelog.mjs';
 import * as social from './social.mjs';
 import * as images from './images.mjs';
+import { all, getKv } from './db.mjs';
 import * as painter from './painter.mjs';
 import * as official from './official.mjs';
 import * as vanity from './vanity.mjs';
@@ -21,7 +22,10 @@ import { imageToGrid, animationFrames, COLS, ROWS } from '../lib/paint.js';
 
 const PORT = num('PORT', 5610);
 const DIST = path.join(ROOT, 'web', 'dist');
-const MAX_BODY = 8 * 1024 * 1024;
+// A request body is read only after its route's rate limit passed, and only up to the route's size: 8 MB where a
+// logo is uploaded, 64 KB everywhere else.
+const IMAGE_BODY = 8 * 1024 * 1024;
+const SMALL_BODY = 64 * 1024;
 
 const buckets = new Map();
 function limit(ip, key, perWindow, windowMs) {
@@ -36,12 +40,12 @@ function send(res, status, body, headers = {}) {
   res.writeHead(status, { 'content-type': json ? 'application/json; charset=utf-8' : headers['content-type'] || 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
   res.end(json ? JSON.stringify(body, (_k, v) => (typeof v === 'bigint' ? String(v) : v)) : body);
 }
-async function readBody(req, max = MAX_BODY) {
+async function readBody(req, max = SMALL_BODY) {
   const parts = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > max) throw new ApiError(`Request body is over ${Math.round(max / 1024 / 1024)} MB`, 413);
+    if (size > max) throw new ApiError(`Request body is over ${max >= 1024 * 1024 ? `${Math.round(max / 1024 / 1024)} MB` : `${Math.round(max / 1024)} KB`}`, 413);
     parts.push(c);
   }
   const raw = Buffer.concat(parts);
@@ -53,7 +57,20 @@ async function readBody(req, max = MAX_BODY) {
 }
 
 const routes = [];
-const route = (method, pattern, fn) => routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), fn });
+/** opts.limit = [bucket, requests, window ms], checked BEFORE the body is read; opts.maxBody in bytes. */
+const route = (method, pattern, fn, opts = {}) => routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), fn, ...opts });
+
+// One IP may prepare launches for a few different wallets an hour: a fresh wallet per request would take a new
+// `edge` address from the pool each time.
+const prepWallets = new Map();
+function limitWallets(ip, wallet, max = 3, windowMs = 3_600_000) {
+  const t = Date.now(), e = prepWallets.get(ip);
+  const cur = e && t - e.start < windowMs ? e : { start: t, wallets: new Set() };
+  if (!cur.wallets.has(wallet) && cur.wallets.size >= max) throw new ApiError('Too many different wallets from here. Try again in an hour.', 429);
+  cur.wallets.add(wallet);
+  prepWallets.set(ip, cur);
+}
+setInterval(() => { const t = Date.now(); for (const [k, e] of prepWallets) if (t - e.start > 3_600_000) prepWallets.delete(k); }, 600_000).unref();
 
 route('GET', '/api/config', async ({ query }) => ({
   launchReady: launch.configured(),
@@ -66,11 +83,11 @@ route('GET', '/api/config', async ({ query }) => ({
   edge: { rpc: edge.RPC, painter: painter.painter().addressB58, painterUrl: `${coins.EXPLORER}/address/${painter.painter().addressB58}?cluster=edgenet` },
   stats: painter.stats(),
   vanity: { suffix: vanity.SUFFIX, ready: vanity.freshCount() > 0 },
-  official: (await import('./db.mjs')).getKv('official', null),
+  official: getKv('official', null),
   // pairs besides SOL: $EDGE from the moment it is live
   pairs: { edge: await pairs.view() },
 }));
-route('GET', '/api/health', async () => ({ ok: true, rpc: sol.rpcUsage(), stats: painter.stats(), vanityFresh: vanity.freshCount() }));
+route('GET', '/api/health', async () => ({ ok: true, stats: painter.stats() }));
 route('GET', '/api/edge', async () => {
   const [slot, height] = await Promise.all([edge.rpc('getSlot', [{ commitment: 'confirmed' }]), edge.rpc('getBlockHeight', [{ commitment: 'confirmed' }])]);
   return { slot, height };
@@ -89,6 +106,7 @@ route('GET', '/api/holders/:id', async ({ params }) => {
 });
 // the transparency log: checkpoints + anchors, its leaves, and proofs anyone can check in their browser (lib/log.js)
 route('GET', '/api/log', async ({ ip }) => { limit(ip, 'log', 300, 600_000); return { ...edgelog.summary(), painter: painter.painter().addressB58 }; });
+route('GET', '/api/log/archive', async ({ query, ip }) => { limit(ip, 'logarchive', 120, 600_000); return { transactions: edgelog.archivePage(Number(query.get('from') || 0), Number(query.get('limit') || 50)) }; });
 route('GET', '/api/log/leaves', async ({ query, ip }) => { limit(ip, 'logleaves', 300, 600_000); return { leaves: edgelog.leavesPage(Number(query.get('from') || 0), Number(query.get('limit') || 1000)) }; });
 route('GET', '/api/log/proof', async ({ query, ip }) => { limit(ip, 'logproof', 600, 600_000); const n = query.get('size'); return edgelog.proof(String(query.get('tx') || ''), n ? Number(n) : null); });
 route('GET', '/api/log/consistency', async ({ query, ip }) => {
@@ -105,8 +123,8 @@ route('GET', '/api/coins/:mint/edgenet-logo', async ({ params, res, ip }) => {
 route('GET', '/api/gallery', async () => coins.gallery());
 route('GET', '/api/coins/:mint/community', async ({ params }) => social.forToken(String(params.mint)));
 route('GET', '/api/pq/id', async ({ query }) => social.idOf(String(query.get('wallet') || '')));
-route('POST', '/api/pq/prepare', async ({ body, ip }) => { limit(ip, 'pqprep', 60, 600_000); return social.prepare(body || {}); });
-route('POST', '/api/pq/submit', async ({ body, ip }) => { limit(ip, 'pqsub', 60, 600_000); return social.submit(body || {}); });
+route('POST', '/api/pq/prepare', async ({ body }) => social.prepare(body || {}), { limit: ['pqprep', 60, 600_000] });
+route('POST', '/api/pq/submit', async ({ body }) => social.submit(body || {}), { limit: ['pqsub', 60, 600_000] });
 route('GET', '/api/launch/devbuy', async ({ query, ip }) => {
   limit(ip, 'devbuy', 240, 600_000);
   const sol_ = Number(query.get('sol') || 0);
@@ -125,19 +143,25 @@ route('GET', '/api/pairs/:mint', async ({ params, ip }) => {
 route('GET', '/api/launch/ticker', async ({ query, ip }) => { limit(ip, 'tickercheck', 240, 600_000); return launch.tickerStatus(query.get('symbol')); });
 // the picture a logo would become, before anything is launched
 // the picture a logo would become, and for an animated one the frames Edgenet would record (lib/paint.js animationFrames)
-route('POST', '/api/paint/preview', async ({ body, ip }) => {
-  limit(ip, 'preview', 60, 600_000);
+route('POST', '/api/paint/preview', async ({ body }) => {
   const img = launch.readImage(body);
   const [g, anim] = await Promise.all([imageToGrid(img.bytes), animationFrames(img.bytes).catch(() => null)]);
   return { rows: g.rows, frames: anim?.frames || null, delayMs: anim?.delayMs || null };
-});
-route('POST', '/api/launch/prepare', async ({ body, ip }) => { limit(ip, 'prepare', 10, 3_600_000); return launch.prepare(body); });
+}, { limit: ['preview', 60, 600_000], maxBody: IMAGE_BODY });
+route('POST', '/api/launch/prepare', async ({ body, ip }) => { limitWallets(ip, String(body.wallet || '')); return launch.prepare(body); }, { limit: ['prepare', 10, 3_600_000], maxBody: IMAGE_BODY });
 route('GET', '/api/rewards', async ({ query, ip }) => { limit(ip, 'rewards', 240, 600_000); return rewards.view(await rewards.state(String(query.get('wallet') || ''))); });
-route('POST', '/api/rewards/prepare', async ({ body, ip }) => { limit(ip, 'rewardsprep', 20, 600_000); return rewards.prepare(String(body.wallet || ''), body.key); });
-route('POST', '/api/rewards/submit', async ({ body, ip }) => { limit(ip, 'rewardssend', 30, 600_000); return rewards.submit({ wallet: String(body.wallet || ''), transaction: body.transaction }); });
-route('POST', '/api/launch/submit', async ({ body, ip }) => { limit(ip, 'submit', 20, 3_600_000); return launch.submit(body); });
+route('POST', '/api/rewards/prepare', async ({ body }) => rewards.prepare(String(body.wallet || ''), body.key), { limit: ['rewardsprep', 20, 600_000] });
+route('POST', '/api/rewards/submit', async ({ body }) => rewards.submit({ wallet: String(body.wallet || ''), transaction: body.transaction }), { limit: ['rewardssend', 30, 600_000] });
+route('POST', '/api/launch/submit', async ({ body }) => launch.submit(body), { limit: ['submit', 20, 3_600_000] });
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.json': 'application/json', '.txt': 'text/plain', '.woff2': 'font/woff2' };
+// The page loads only its own scripts; the browser's verification talks to Edgenet and two mainnet RPCs directly.
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:",
+  "connect-src 'self' https://edgenet.solana.com https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com",
+  "font-src 'self' data:", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
+].join('; ');
+const PAGE_HEADERS = { 'content-security-policy': CSP, 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' };
 function serveStatic(req, res, pathname) {
   if (!fs.existsSync(DIST)) { send(res, 503, 'The site is not built yet (npm run build).'); return; }
   let decoded;
@@ -150,7 +174,7 @@ function serveStatic(req, res, pathname) {
     file = path.join(DIST, 'index.html');
   }
   const ext = path.extname(file);
-  res.writeHead(200, { 'content-type': TYPES[ext] || 'application/octet-stream', 'cache-control': isAsset ? 'public, max-age=31536000, immutable' : 'no-store', 'x-content-type-options': 'nosniff' });
+  res.writeHead(200, { 'content-type': TYPES[ext] || 'application/octet-stream', 'cache-control': isAsset ? 'public, max-age=31536000, immutable' : 'no-store', 'x-content-type-options': 'nosniff', ...(ext === '.html' ? PAGE_HEADERS : {}) });
   fs.createReadStream(file).pipe(res);
 }
 
@@ -162,7 +186,8 @@ const server = http.createServer(async (req, res) => {
     for (const r of routes) {
       const m = url.pathname.match(r.re);
       if (!m || r.method !== req.method) continue;
-      const body = req.method === 'POST' ? await readBody(req) : {};
+      if (r.limit) limit(ip, ...r.limit);
+      const body = req.method === 'POST' ? await readBody(req, r.maxBody) : {};
       const out = await r.fn({ req, res, params: m.groups || {}, query: url.searchParams, body, ip });
       if (!res.headersSent) send(res, 200, out ?? {});
       return;
@@ -177,9 +202,18 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => console.log(`[edgepaint] http://127.0.0.1:${PORT} (${PROD ? 'production' : 'dev'}) solana=${new URL(sol.RPC_URL).host} edge=${new URL(edge.RPC).host} launch=${launch.configured() ? 'ready' : 'NOT CONFIGURED'}`));
+server.listen(PORT, '127.0.0.1', () => console.log(`[edgenet] http://127.0.0.1:${PORT} (${PROD ? 'production' : 'dev'}) solana=${new URL(sol.RPC_URL).host} edge=${new URL(edge.RPC).host} launch=${launch.configured() ? 'ready' : 'NOT CONFIGURED'}`));
 
 setInterval(() => launch.reconcile().catch((e) => console.error('[reconcile]', e.message)), 30_000).unref();
+// logos of launches that never went live (older than a day) are deleted every hour
+const sweepLogos = () => {
+  try {
+    const n = images.gc(all("SELECT image FROM launches WHERE status <> 'failed' AND image IS NOT NULL").map((r) => r.image));
+    if (n) console.log(`[images] removed ${n} unused logos`);
+  } catch (e) { console.error('[images]', e.message); }
+};
+setInterval(sweepLogos, 3_600_000).unref();
+sweepLogos();
 vanity.startGrinder();
 official.start();
 pairs.start();

@@ -15,11 +15,11 @@ const conn = new Connection(LOCAL, 'confirmed');
 let pass = 0, fail = 0;
 const ok = (c, m) => { c ? pass++ : fail++; console.log(`  ${c ? '✓' : '✗'} ${m}`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'edgepad-devbuy-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'edgenet-devbuy-'));
 const DB = path.join(tmp, 'db.db'), inbox = path.join(tmp, 'vanity');
 fs.mkdirSync(inbox);
 console.log('grinding 2 edge keys…');
-execFileSync(path.join(ROOT, 'tools/grind/target/release/edgepad-grind'), ['edge', '2', '6', inbox], { stdio: 'ignore' });
+execFileSync(path.join(ROOT, 'tools/grind/target/release/edgenet-grind'), ['edge', '2', '6', inbox], { stdio: 'ignore' });
 
 // the lookup table, made the way scripts/make-lut.mjs makes it on mainnet
 process.env.SOLANA_RPC = LOCAL; process.env.DB_PATH = DB; process.env.LUT_KEY_FILE = path.join(tmp, 'lut.json');

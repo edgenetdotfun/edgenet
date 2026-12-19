@@ -17,6 +17,20 @@ import * as records from './records.mjs';
 const SEED_FILE = env('PAINTER_SEED_FILE', path.join(ROOT, 'keys', 'painter.seed'));
 const MIN_BALANCE = 0.05e9;
 const MAX_TRIES = 6;
+// A painting that failed MAX_TRIES times in a row is put back in line later, each time waiting twice as long:
+// 10 min, 20, 40 … (8 revivals, about 42 hours in all), so a short Edgenet outage never strands a token.
+export const MAX_REVIVES = 8;
+const REVIVE_BASE_MS = 10 * 60_000;
+export function revive() {
+  const rows = all("SELECT mint, paint_revives, updated_at FROM launches WHERE status = 'live' AND paint_status = 'failed' AND paint_revives < ?", MAX_REVIVES);
+  let n = 0;
+  for (const r of rows) {
+    if (now() - r.updated_at < REVIVE_BASE_MS * 2 ** r.paint_revives) continue;
+    run("UPDATE launches SET paint_status = 'queued', paint_tries = 0, paint_revives = paint_revives + 1, updated_at = ? WHERE mint = ? AND paint_status = 'failed'", now(), r.mint);
+    n++;
+  }
+  return n;
+}
 
 let signer = null;
 export function painter() {
@@ -116,6 +130,7 @@ export function start({ intervalMs = num('PAINT_INTERVAL_MS', 4000) } = {}) {
     if (running) return;
     running = true;
     try {
+      revive();
       // a coin with something to settle or paint goes again at once; idle waits the interval
       for (let i = 0; i < 5; i++) { const r = await tick(); if (r === 'idle' || r === 'wait') break; }
     } catch (e) {

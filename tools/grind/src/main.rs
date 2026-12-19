@@ -1,6 +1,6 @@
 //! Grinds Solana keypairs whose base58 address ends in a suffix (default `edge`).
 //!
-//!   edgepad-grind [suffix] [count] [threads] [out_dir]
+//!   edgenet-grind [suffix] [count] [threads] [out_dir]
 //!
 //! Writes each hit as `<address>.json` (the 64-byte keypair array `solana-keygen` uses) into
 //! out_dir. The suffix test is arithmetic on the 32-byte key — the last n base58 digits are the key

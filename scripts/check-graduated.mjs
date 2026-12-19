@@ -3,7 +3,7 @@
  * and its vaults, and launches simulate on mainnet (SOL and $EDGE pairs, with and without a dev buy). Uses a throwaway
  * mint keypair: no vanity address is used, nothing is stored, nothing is sent.
  */
-process.env.DB_PATH ||= '/var/lib/edgepad/edgepad.db';
+if (!process.env.DB_PATH) throw new Error('Set DB_PATH to the server database.');
 const { Keypair, PublicKey } = await import('@solana/web3.js');
 const sol = await import('../api/sol.mjs');
 const pairs = await import('../api/pairs.mjs');

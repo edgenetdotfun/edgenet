@@ -11,12 +11,12 @@ import sharp from 'sharp';
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const LOCAL = process.env.LOCAL_RPC || 'http://127.0.0.1:8941';
 const PORT = 5619, BASE = `http://127.0.0.1:${PORT}`;
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'edgepaint-e2e-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'edgenet-e2e-'));
 // ONE `edge` key from the local pool (moved, so it is never shipped to the server): the second launch must find the pool empty
 const inbox = path.join(tmp, 'vanity');
 fs.mkdirSync(inbox);
 const spare = fs.readdirSync(path.join(ROOT, 'keys/e2e')).filter((f) => f.endsWith('edge.json'));
-if (!spare.length) throw new Error('no edge key in keys/e2e: tools/grind/target/release/edgepad-grind edge 4 6 keys/e2e');
+if (!spare.length) throw new Error('no edge key in keys/e2e: tools/grind/target/release/edgenet-grind edge 4 6 keys/e2e');
 fs.renameSync(path.join(ROOT, 'keys/e2e', spare[0]), path.join(inbox, spare[0]));
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log(`  ✓ ${m}`); } else { fail++; console.log(`  ✗ ${m}`); } };

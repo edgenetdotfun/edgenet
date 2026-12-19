@@ -30,7 +30,7 @@ const meta = http.createServer((req, res) => {
 const children = [];
 process.on('exit', () => children.forEach((c) => c.kill())); // a crashed run never leaves a server holding the port
 async function server(port, officialWallet, keys = 1, pollMs = '1500') {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'edgepad-official-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'edgenet-official-'));
   const inbox = path.join(tmp, 'vanity');
   fs.mkdirSync(inbox);
   for (const f of fs.readdirSync(path.join(ROOT, 'keys/e2e')).filter((x) => x.endsWith('edge.json')).slice(0, keys)) fs.renameSync(path.join(ROOT, 'keys/e2e', f), path.join(inbox, f));

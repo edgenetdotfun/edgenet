@@ -103,7 +103,7 @@ async function enqueueCerts() {
 
 /* ───────────── the deployer's message: right after the painting (and its frames) ───────────── */
 async function enqueueMessages() {
-  const rows = all(`SELECT l.* FROM launches l WHERE l.status = 'live' AND l.paint_status IN ('painted', 'failed') AND l.message IS NOT NULL AND l.message != ''
+  const rows = all(`SELECT l.* FROM launches l WHERE l.status = 'live' AND (l.paint_status = 'painted' OR (l.paint_status = 'failed' AND l.paint_revives >= 8)) AND l.message IS NOT NULL AND l.message != ''
     AND NOT (l.message_sign = 1 AND l.message_sig IS NULL)
     AND NOT EXISTS (SELECT 1 FROM edge_records r WHERE r.mint = l.mint AND r.kind = 'message' AND r.status != 'failed')
     AND (SELECT COUNT(*) FROM edge_records f WHERE f.mint = l.mint AND f.kind = 'message' AND f.status = 'failed') < 3

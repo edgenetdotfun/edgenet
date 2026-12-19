@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { signerFromSeed, buildMemoMessage, signTx, verifyV2, MAX_MEMO_BYTES, SYSTEM_PROGRAM } from '../lib/edge.js';
+import { signerFromSeed, buildMemoMessage, signTx, verifyV2, inspectV2, MAX_MEMO_BYTES, SYSTEM_PROGRAM } from '../lib/edge.js';
 
 const seed = new Uint8Array(32).fill(7);
 
@@ -26,4 +26,16 @@ test('the largest memo fits one transaction and one more byte does not', () => {
   const at = (n) => signTx(buildMemoMessage({ payer: signer.address, blockhash: SYSTEM_PROGRAM, memo: 'x'.repeat(n) }), signer);
   assert.ok(at(MAX_MEMO_BYTES));
   assert.throws(() => at(MAX_MEMO_BYTES + 1), /tx \d+ B >/);
+});
+
+test('inspection shows the memo and each signature step', () => {
+  const signer = signerFromSeed(seed);
+  const tx = signTx(buildMemoMessage({ payer: signer.address, blockhash: SYSTEM_PROGRAM, memo: 'EDGENET MESSAGE v1' }), signer);
+  const r = inspectV2(tx);
+  assert.equal(r.ok, true);
+  assert.equal(r.text, 'EDGENET MESSAGE v1');
+  assert.equal(r.sigs[0].signer, signer.addressB58);
+  assert.equal(r.sigs[0].publicKeyBytes, 1312);
+  assert.equal(r.sigs[0].signatureBytes, 2420);
+  assert.throws(() => inspectV2(Uint8Array.of(1, 2, 3)), /Not an Edgenet v2 transaction/);
 });

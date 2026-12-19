@@ -23,6 +23,7 @@ import * as sol from './sol.mjs';
 import * as edge from '../lib/edge.js';
 import { painter, ensureFunds } from './painter.mjs';
 import { TOKEN_2022 } from '../lib/pump.mjs';
+import { hasLink } from '../lib/records.js';
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS pq_ids (
@@ -125,11 +126,13 @@ export async function prepare(body) {
     if (kind === 'guestbook') {
       const text = cleanText(body.text, 280);
       if (!text) throw new ApiError('Write a message first', 400);
+      if (hasLink(text)) throw new ApiError('Links cannot be written to Edgenet: take the link out of the message.', 400);
       data.text = text;
       memo = `EDGENET GUESTBOOK v1\n${tokenLine}\nwallet: ${wallet}\nholding: ${fmtAmount(data.holding)}\nmessage: ${text}`;
     } else if (kind === 'announcement') {
       const text = cleanText(body.text, 300);
       if (!text) throw new ApiError('Write the announcement first', 400);
+      if (hasLink(text)) throw new ApiError('Links cannot be written to Edgenet: take the link out of the announcement.', 400);
       data.text = text;
       memo = `EDGENET ANNOUNCEMENT v1\n${tokenLine}\nlauncher: ${wallet}\nmessage: ${text}`;
     } else if (kind === 'canvas') {

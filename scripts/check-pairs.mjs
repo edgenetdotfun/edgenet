@@ -4,7 +4,7 @@
  * Throwaway mint keypairs, the official wallet as the simulated payer only: nothing is stored as a launch, nothing is sent.
  *   node scripts/check-pairs.mjs [extra pair mint …]
  */
-process.env.DB_PATH ||= '/var/lib/edgepad/edgepad.db';
+if (!process.env.DB_PATH) throw new Error('Set DB_PATH to the server database.');
 const { Keypair } = await import('@solana/web3.js');
 const sol = await import('../api/sol.mjs');
 const pairs = await import('../api/pairs.mjs');

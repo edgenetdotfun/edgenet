@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Syntax check
+        run: for f in api/*.mjs lib/*.js lib/*.mjs scripts/*.mjs e2e/*.mjs; do node --check "$f"; done
+      - run: npm test
+      - run: npm run build
+
+  grinder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the vanity grinder
+        run: cargo build --release --manifest-path tools/grind/Cargo.toml
+      - name: It finds a key with the suffix
+        run: |
+          mkdir -p out
+          ./tools/grind/target/release/edgenet-grind e 1 2 out
+          ls out | grep -E 'e\.json$'

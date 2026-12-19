@@ -51,7 +51,7 @@ export function storeImage(bytes) {
 }
 
 async function fetchImage(url, timeoutMs) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'image/*', 'user-agent': 'Mozilla/5.0 (Shill image cache)' }, redirect: 'follow' });
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'image/*', 'user-agent': 'Mozilla/5.0 (Edgenet image cache)' }, redirect: 'follow' });
   if (!res.ok) throw new Error(`${res.status}`);
   if (Number(res.headers.get('content-length') ?? 0) > MAX_BYTES) throw new Error('too large');
   const bytes = Buffer.from(await res.arrayBuffer());

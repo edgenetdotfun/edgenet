@@ -8,6 +8,7 @@ After=network.target
 [Service]
 Type=simple
 User=edgenet
+Group=edgenet
 WorkingDirectory=/opt/edgenet
 ExecStart=/usr/bin/node /opt/edgenet/api/server.mjs
 EnvironmentFile=/etc/edgenet/api.env
@@ -16,13 +17,30 @@ Environment=PORT=5610
 Environment=PUBLIC_URL=https://example.com
 Environment=DB_PATH=/var/lib/edgenet/edgenet.db
 Environment=PAINTER_SEED_FILE=/var/lib/edgenet/keys/painter.seed
-Environment=GRIND_BIN=/opt/edgenet/bin/edgepad-grind
+Environment=GRIND_BIN=/opt/edgenet/bin/edgenet-grind
 Environment=VANITY_DIR=/var/lib/edgenet/vanity-incoming
 Environment=VANITY_THREADS=1
 Environment=VANITY_TARGET=30
 Nice=10
 Restart=always
 RestartSec=3
+
+# sandboxing: read-only system, writable data directory only
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/edgenet
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

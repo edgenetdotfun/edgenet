@@ -17,11 +17,11 @@ const conn = new Connection(LOCAL, 'confirmed');
 let pass = 0, fail = 0;
 const ok = (c, m) => { c ? pass++ : fail++; console.log(`  ${c ? '✓' : '✗'} ${m}`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'edgepad-pairs-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'edgenet-pairs-'));
 const DB = path.join(tmp, 'db.db'), inbox = path.join(tmp, 'vanity');
 fs.mkdirSync(inbox);
 console.log('grinding 8 edge keys…');
-execFileSync(path.join(ROOT, 'tools/grind/target/release/edgepad-grind'), ['edge', '8', '6', inbox], { stdio: 'ignore' });
+execFileSync(path.join(ROOT, 'tools/grind/target/release/edgenet-grind'), ['edge', '8', '6', inbox], { stdio: 'ignore' });
 
 process.env.SOLANA_RPC = LOCAL; process.env.DB_PATH = DB; process.env.LUT_KEY_FILE = path.join(tmp, 'lut.json');
 const { authorityKey, ensureLaunchLut } = await import('../scripts/make-lut.mjs');

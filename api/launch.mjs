@@ -9,7 +9,7 @@ import bs58 from 'bs58';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { env, num, PROD } from './env.mjs';
 import * as edge from '../lib/edge.js';
-import { messageStatement, messageMemo, MESSAGE_MAX_CHARS } from '../lib/records.js';
+import { messageStatement, messageMemo, MESSAGE_MAX_CHARS, hasLink } from '../lib/records.js';
 import { all, one, run, now, getKv, db } from './db.mjs';
 import * as sol from './sol.mjs';
 import { ApiError } from './errors.mjs';
@@ -91,7 +91,6 @@ export function cleanMessage(s) {
   return String(s ?? '').normalize('NFKC').replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(/\p{Cf}/gu, '')
     .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => (c === '\n' ? '\n' : '')).replace(/[ ]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
 }
-const LINK = /(https?:\/\/|www\.|\bt\.me\/|discord\.gg|(^|\s)[a-z0-9-]+\.(com|net|org|io|xyz|fun|app|gg|ly|link|site|online|info|dev)\b)/i;
 
 export const cleanUrl = (u, hosts = null) => {
   const s = clean(u, 300);
@@ -129,7 +128,7 @@ export function validate(body) {
   // the deployer's message for Edgenet (optional), and whether their wallet signs it
   const message = cleanMessage(body.message);
   if ([...message].length > MESSAGE_MAX_CHARS) throw new ApiError(`The message is at most ${MESSAGE_MAX_CHARS} characters.`);
-  if (LINK.test(message)) throw new ApiError('Links cannot be written to Edgenet: take the link out of the message.');
+  if (hasLink(message)) throw new ApiError('Links cannot be written to Edgenet: take the link out of the message.');
   const signMessage = Boolean(message) && body.signMessage === true;
   return { name, symbol, description, socials, devBuyLamports, pair, rewards, message, signMessage };
 }
@@ -319,8 +318,11 @@ async function prepareFor(launcher, body) {
   for (let i = 0; mint && i < 3 && (await taken(mint)); i++) { vanity.markLaunched(mint.publicKey.toBase58()); mint = vanity.issueKey(launcher); }
   if (!mint) throw new ApiError('No edge address is ready right now. Try again in a few minutes.', 503);
   const m = mint.publicKey.toBase58();
-  const prior = one('SELECT status, launcher FROM launches WHERE mint = ?', m);
+  const prior = one('SELECT * FROM launches WHERE mint = ?', m);
   if (prior && (prior.launcher !== launcher || !['prepared', 'failed'].includes(prior.status))) throw new ApiError('This launch is already in progress. Start again in 15 minutes.', 409);
+  // Anyone can ask to prepare for any wallet, so a new prepare must not cancel one the wallet is signing right now:
+  // the earlier one is kept, and submit takes whichever the wallet actually signed.
+  if (prior?.status === 'prepared' && prior.tx_hash) run('INSERT OR REPLACE INTO launch_preps (hash, mint, row, created_at) VALUES (?, ?, ?, ?)', prior.tx_hash, m, JSON.stringify(prior), now());
   if (prior) run('DELETE FROM launches WHERE mint = ?', m);
   // the message must fit one Edgenet transaction with room for the deployer's signature line
   const msg = form.message ? { symbol: form.symbol, mint: m, deployer: launcher, text: form.message } : null;
@@ -363,10 +365,28 @@ export function markLive(row, sig) {
 export const onChain = (mint) => sol.exists(bondingCurveAddress(new PublicKey(mint)).toBase58());
 
 const inFlight = new Set();
+/** The prepared launch this signed transaction belongs to: the current one, or an earlier one kept by a later prepare. */
+export function signedPrepare(row, tx) {
+  if (row.status !== 'prepared' || msgHash(tx) === row.tx_hash) return row;
+  const kept = one('SELECT row FROM launch_preps WHERE hash = ? AND mint = ? AND created_at > ?', msgHash(tx), row.mint, now() - 10 * 60_000);
+  if (!kept) return row;
+  const r = JSON.parse(kept.row), cols = Object.keys(r);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    run("DELETE FROM launches WHERE mint = ? AND status = 'prepared'", row.mint);
+    run(`INSERT INTO launches (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...cols.map((c) => r[c]));
+    run('DELETE FROM launch_preps WHERE mint = ?', row.mint);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return one('SELECT * FROM launches WHERE mint = ?', row.mint);
+}
+
 export async function submit({ mint, transaction, messageSig }) {
-  const row = one('SELECT * FROM launches WHERE mint = ?', String(mint || ''));
+  let row = one('SELECT * FROM launches WHERE mint = ?', String(mint || ''));
   if (!row) throw new ApiError('Unknown launch', 404);
   if (row.status === 'live') return { mint, status: 'live', sig: row.sig };
+  const tx = sol.parseTx(transaction, 'The launch');
+  row = signedPrepare(row, tx);
   // a message the deployer chose to sign is checked BEFORE the launch is sent: nothing lands with a bad signature
   if (row.message && row.message_sign && !row.message_sig) {
     const statement = messageStatement({ symbol: row.symbol, mint: row.mint, deployer: row.launcher, text: row.message });
@@ -378,7 +398,6 @@ export async function submit({ mint, transaction, messageSig }) {
   // an official-coin launch (by OFFICIAL_WALLET, the official name) may not land once another coin is official
   const off = getKv('official', null);
   if (row.launcher === OFFICIAL_WALLET && isOfficialCoin(row) && off && off.mint !== row.mint) throw new ApiError('The first token is already live. Prepare this launch again.', 409);
-  const tx = sol.parseTx(transaction, 'The launch');
   checkLaunchTx(tx, row);
   if (row.status === 'prepared') { const h = tickerHold(row.symbol, row.launcher, { landedOnly: true }); if (h) throw new ApiError(`The ticker ${row.symbol} was launched here while you were signing. Pick another one. Nothing was sent.`, 409); }
   if (inFlight.has(mint)) throw new ApiError('This launch is already being sent.', 409);
@@ -417,5 +436,7 @@ export async function reconcile() {
     try { if (await onChain(r.mint)) { markLive(r, r.sig); n++; } } catch {}
   }
   run("UPDATE launches SET status = 'failed', updated_at = ? WHERE status = 'prepared' AND created_at < ?", now(), now() - 30 * 60_000);
+  run('DELETE FROM launch_preps WHERE created_at < ?', now() - 3_600_000);
+  await vanity.recycle().catch((e) => console.error('[vanity]', e.message));
   return n;
 }

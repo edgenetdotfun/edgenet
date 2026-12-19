@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, env } from './env.mjs';
 
-export const DB_PATH = env('DB_PATH', path.join(ROOT, 'data', 'edgepaint.db'));
+export const DB_PATH = env('DB_PATH', path.join(ROOT, 'data', 'edgenet.db'));
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA busy_timeout = 5000;');
@@ -46,14 +46,18 @@ CREATE INDEX IF NOT EXISTS launches_status ON launches(status, live_at);
 CREATE INDEX IF NOT EXISTS launches_paint ON launches(paint_status, paint_seq);
 CREATE UNIQUE INDEX IF NOT EXISTS launches_seq ON launches(paint_seq) WHERE paint_seq IS NOT NULL;
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- an earlier prepared launch of the same mint, kept when it is prepared again: the wallet may still sign the earlier one
+CREATE TABLE IF NOT EXISTS launch_preps (hash TEXT PRIMARY KEY, mint TEXT NOT NULL, row TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS launch_preps_mint ON launch_preps(mint);
 `);
 // later columns (each added once to an existing database)
 // pair_mint: the token a coin is paired with (null = SOL), e.g. $EDGE once it is live;
 // pair_symbol: its ticker when the launch was prepared (any pump.fun pair)
 // message: the deployer's message for Edgenet; message_sign: they asked to sign it with their wallet;
 // message_sig: that ed25519 signature (base58), checked at submit; message_hidden: taken off edgenet.fun (stays on Edgenet)
+// paint_revives: how often a failed painting was put back in line
 for (const [col, def] of [['dev_buy_lamports', "TEXT NOT NULL DEFAULT '0'"], ['pair_mint', 'TEXT'], ['pair_symbol', 'TEXT'],
-  ['message', 'TEXT'], ['message_sign', 'INTEGER NOT NULL DEFAULT 0'], ['message_sig', 'TEXT'], ['message_hidden', 'INTEGER NOT NULL DEFAULT 0']]) {
+  ['message', 'TEXT'], ['message_sign', 'INTEGER NOT NULL DEFAULT 0'], ['message_sig', 'TEXT'], ['message_hidden', 'INTEGER NOT NULL DEFAULT 0'], ['paint_revives', 'INTEGER NOT NULL DEFAULT 0']]) {
   if (!db.prepare('PRAGMA table_info(launches)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE launches ADD COLUMN ${col} ${def}`);
 }
 

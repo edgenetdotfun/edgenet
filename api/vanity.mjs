@@ -5,17 +5,21 @@
  * The server keeps a pool stocked (VANITY_TARGET fresh keys, the grinder at VANITY_THREADS, nice'd by the unit) and imports
  * any key files dropped in the inbox (deploy/ship-vanity.sh ships keys ground elsewhere).
  *
- * Important: a key is ISSUED ONCE. Once a mint address has left this server (in a launch transaction the wallet may never sign),
- * anyone who saw it can pre-create accounts at it and make pump.fun's create fail for that address. So an issued key is
- * never handed to another wallet, whether or not the launch landed. The same wallet preparing again within 15 minutes
- * gets its own key back (retries cannot drain the pool). After a launch the key is worthless: pump.fun holds the mint.
+ * A key is issued to one wallet at a time. The same wallet preparing again within 15 minutes gets its own key back.
+ * Once the reservation has passed, a key that never launched goes back to the pool (recycle), so requests that never
+ * launch cannot drain it: by then the prepared transaction's blockhash has long expired, and the chain is checked
+ * first. Anyone who saw the address may have pre-created an account at it, which would make pump.fun's create fail:
+ * that is checked again when the key is next issued (launch.mjs), and such a key is retired. After a launch the key
+ * is worthless: pump.fun holds the mint.
  */
 import { Keypair } from '@solana/web3.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { env, num, ROOT } from './env.mjs';
-import { db, one, run, now, DB_PATH } from './db.mjs';
+import { PublicKey, SystemProgram } from '@solana/web3.js';
+import { db, all, one, run, now, DB_PATH } from './db.mjs';
+import * as sol from './sol.mjs';
 
 export const SUFFIX = 'edge';
 export const INBOX = env('VANITY_DIR', path.join(path.dirname(DB_PATH), 'vanity-incoming'));
@@ -60,6 +64,31 @@ export function issueKey(launcher) {
   return row ? Keypair.fromSecretKey(Buffer.from(row.secret, 'base64')) : null;
 }
 export const markLaunched = (pubkey) => run("UPDATE vanity SET state = 'launched' WHERE pubkey = ?", pubkey);
+
+/**
+ * Keys whose reservation passed without a launch go back to the pool. Never one with a launch that was sent (a sig),
+ * and never one with anything on chain at the address but a plain system account (dust anyone can send).
+ */
+export async function recycle(max = 5) {
+  const rows = all(`SELECT v.pubkey FROM vanity v WHERE v.state = 'issued' AND v.issued_at < ?
+    AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.mint = v.pubkey AND (l.status IN ('live', 'created') OR l.sig IS NOT NULL))
+    ORDER BY v.issued_at LIMIT ?`, now() - RESERVATION_MS, max);
+  let n = 0;
+  for (const { pubkey } of rows) {
+    const info = await sol.conn.getAccountInfo(new PublicKey(pubkey), 'confirmed');
+    if (info && !info.owner.equals(SystemProgram.programId)) { markLaunched(pubkey); continue; }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      run("DELETE FROM launches WHERE mint = ? AND status IN ('prepared', 'failed') AND sig IS NULL", pubkey);
+      run('DELETE FROM launch_preps WHERE mint = ?', pubkey);
+      run("UPDATE vanity SET state = 'fresh', launcher = NULL, issued_at = NULL WHERE pubkey = ? AND state = 'issued'", pubkey);
+      db.exec('COMMIT');
+      n++;
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+  }
+  if (n) console.log(`[vanity] ${n} unused key(s) back in the pool`);
+  return n;
+}
 export const freshCount = () => one("SELECT COUNT(*) AS n FROM vanity WHERE state = 'fresh'").n;
 
 /** Imports every keypair file in the inbox (then deletes it). A file that is not an `edge` keypair is left and logged. */
@@ -82,7 +111,7 @@ export function importInbox() {
 /** Keeps VANITY_TARGET fresh keys: runs the grinder one key at a time, with ALL its arguments (a grinder run bare
  *  starts an all-core grind on the server). */
 export function startGrinder() {
-  const bin = env('GRIND_BIN', path.join(ROOT, 'tools/grind/target/release/edgepad-grind'));
+  const bin = env('GRIND_BIN', path.join(ROOT, 'tools/grind/target/release/edgenet-grind'));
   const target = num('VANITY_TARGET', 30), threads = String(num('VANITY_THREADS', 1));
   fs.mkdirSync(INBOX, { recursive: true, mode: 0o700 });
   importInbox();

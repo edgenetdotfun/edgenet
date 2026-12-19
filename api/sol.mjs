@@ -5,8 +5,7 @@
  * An RPC limit is a BURST limit: reads here are sequential where they can be, and every heavy read is
  *    cached and shared (one in flight at a time, stale-on-error).
  */
-import fs from 'node:fs';
-import { ComputeBudgetProgram, Connection, Keypair, PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
+import { ComputeBudgetProgram, Connection, PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { env, num } from './env.mjs';
 import { now } from './db.mjs';
@@ -106,13 +105,6 @@ export const requireMint = (s) => {
   if (!isKey(s)) throw new ApiError('That is not a Solana token address', 400);
   return new PublicKey(s);
 };
-
-/** The keeper's keypair (pays pump.fun distributions): KEEPER_SECRET_KEY (JSON bytes) or KEEPER_KEY_FILE. */
-export function loadKeeper() {
-  const raw = env('KEEPER_SECRET_KEY', '') || (env('KEEPER_KEY_FILE', '') && fs.existsSync(env('KEEPER_KEY_FILE')) ? fs.readFileSync(env('KEEPER_KEY_FILE'), 'utf8') : '');
-  if (!raw) return null;
-  return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(raw)));
-}
 
 /* ───────────── shared reads ───────────── */
 

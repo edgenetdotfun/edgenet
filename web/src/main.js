@@ -8,6 +8,8 @@ import bs58 from 'bs58';
 import { holdersRoot, sha256Hex, parseRecord, parseMessage, MESSAGE_MAX_CHARS } from '../../lib/records.js';
 import { leafHash, mth, verifyInclusion, verifyConsistency, toHex, fromHex, parseShard, parseAnchor } from '../../lib/log.js';
 import { decode as rsDecode } from '../../lib/rs.js';
+import { checkTx } from '../../lib/txcheck.js';
+const b64Bytes = (b64) => Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -147,6 +149,7 @@ async function claimRewards(b, redraw) {
   b.textContent = 'Preparing…';
   try {
     const prep = await api('/api/rewards/prepare', { wallet: w.address, key: b.dataset.claim });
+    checkTx(b64Bytes(prep.transaction), { kind: 'claim', payer: w.address });
     b.textContent = 'Approve in wallet…';
     const signed = await wallet.signTransaction(prep.transaction);
     b.textContent = 'Claiming…';
@@ -702,6 +705,8 @@ function bindLaunch() {
         st.textContent = 'Sign your message in your wallet…';
         messageSig = bs58.encode(await wallet.signMessage(new TextEncoder().encode(prep.messageStatement)));
       }
+      // checked here, in this browser, before the wallet sees it: only what a launch needs, spending only the dev buy
+      checkTx(b64Bytes(prep.transaction), { kind: 'launch', payer: wallet.state().address, mint: prep.mint, devBuyLamports: BigInt(Math.round(Number(fd.devBuySol || 0) * 1e9)), name: fd.name, symbol: fd.symbol, rewards: document.querySelector('#rewards') ? rewardsNow() : null });
       st.textContent = 'Approve the launch in your wallet…';
       const signed = await wallet.signTransaction(prep.transaction);
       st.textContent = 'Sending to Solana…';

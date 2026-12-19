@@ -2,6 +2,7 @@
   "name": "edgenet",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "description": "A pump.fun launchpad where every token's logo is painted into its own ML-DSA-44 signed block on Solana Edgenet, Solana's post-quantum test cluster.",
   "homepage": "https://edgenet.fun",
   "repository": {
@@ -33,7 +34,6 @@
     "@noble/curves": "^2.5.0",
     "@noble/hashes": "^2.5.0",
     "@noble/post-quantum": "^0.8.0",
-    "@pump-fun/pump-swap-sdk": "1.20.0",
     "@solana/web3.js": "^1.98.4",
     "@wallet-standard/app": "^1.1.1",
     "bn.js": "^5.2.5",
@@ -43,5 +43,12 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "gifenc": "^1.0.3"
+  },
+  "overrides": {
+    "toml": "^5.0.1",
+    "jayson": {
+      "uuid": "^11.1.1",
+      "stream-json": "^3.9.0"
+    }
   }
 }

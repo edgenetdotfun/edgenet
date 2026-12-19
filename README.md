@@ -41,6 +41,7 @@ Anyone can check all of it from the chains alone, in the browser, without trusti
 - [Tests](#tests)
 - [Deploying](#deploying)
 - [Security model](#security-model)
+- [Durability](#durability)
 - [Official token](#official-token)
 
 ## How it works
@@ -148,6 +149,7 @@ api/            Node server: HTTP API, static site, background workers
   db.mjs          SQLite (node:sqlite) schema and migrations
 lib/            Shared by the server and the browser
   edge.js         Edgenet v2 transactions: ML-DSA-44 signing and verification (SIMD-0759 / SIMD-0385)
+  txcheck.js      checks a prepared launch or claim in the browser before the wallet signs it
   log.js          RFC 9162 Merkle tree, inclusion and consistency proofs, checkpoint and anchor texts
   records.js      certificate, holder and message formats
   paint.js        logo → emoji grid (CIELAB nearest colour), animation frames
@@ -192,7 +194,7 @@ Build the vanity grinder (optional; without it the server only uses keys dropped
 
 ```bash
 cd tools/grind && cargo build --release
-./target/release/edgepad-grind edge 4    # four keys ending in `edge`
+./target/release/edgenet-grind edge 4    # four keys ending in `edge`
 ```
 
 Every setting is listed with its default in [.env.example](.env.example).
@@ -203,8 +205,17 @@ Every setting is listed with its default in [.env.example](.env.example).
 npm test
 ```
 
-Unit tests cover the Merkle log (inclusion and consistency proofs, rewritten history), the Reed-Solomon code (every
-*k*-subset rebuilds the file), ML-DSA-44 transaction signing and verification, and the record formats.
+Unit tests cover:
+
+- the transaction check: real launch and claim transactions the server built pass, and tampered copies (an added token
+  transfer, a SOL transfer, another program, a bigger dev buy, another payer or rewards choice) are refused;
+- the Merkle log: inclusion and consistency proofs, and a rewritten history failing;
+- the Reed-Solomon code: every *k*-subset of shards rebuilds the file;
+- ML-DSA-44 transaction signing and verification;
+- launch form validation, the link filter, and pump.fun curve pricing;
+- the record formats.
+
+[CI](.github/workflows/ci.yml) runs them on Node 22 and 24, builds the site, and builds the grinder.
 
 The end-to-end suites in [e2e/](e2e) run real launches against a local `solana-test-validator` with pump.fun cloned
 from mainnet, and paint on the real Edgenet with free test SOL:
@@ -230,6 +241,10 @@ log's checkpoints are only valid under that key.
 
 - **Launchers keep their keys.** Every transaction a user signs is built by the server, simulated, and bound by its
   message hash. Submit relays only a transaction the server prepared for that wallet, unchanged.
+- **The browser checks before the wallet signs.** [lib/txcheck.js](lib/txcheck.js) decodes the prepared transaction
+  and refuses it unless every instruction is one a launch (or a claim) needs: your wallet as the only payer, the token
+  name, ticker and rewards choice you entered, SOL spent no higher than your dev buy, no token transfers or approvals
+  from your accounts, and no other programs. You do not have to trust the server for what you sign.
 - **Claims pay only the claimer.** A creator-fee claim moves fees from pump.fun's vaults to the claiming wallet, which
   is also the fee payer and the only signer.
 - **No custody.** The server never holds user funds. Its own keys are the Edgenet painter (free test SOL), the
@@ -238,14 +253,28 @@ log's checkpoints are only valid under that key.
 - **Everything is checkable.** The site's claims about a token are on Edgenet and mainnet, and the browser verifies
   them directly against the chains.
 
-Found a vulnerability? Please report it privately by direct message to [@edgenetdotfun](https://x.com/edgenetdotfun)
-rather than in a public issue.
+Abuse limits, dependency notes and how to report a vulnerability: [SECURITY.md](SECURITY.md).
+
+## Durability
+
+Edgenet is a prototype cluster, and its history may not be kept forever. The records do not depend on it:
+
+- every record's ML-DSA-44 signature verifies offline, from the transaction bytes alone;
+- the server keeps every signed transaction in the transparency log and serves them in log order at
+  `GET /api/log/archive?from=0&limit=50`, so anyone can keep a complete copy;
+- the log's roots are anchored on Solana mainnet every hour, so an archived copy can be checked against mainnet:
+  recompute the leaves from the archived transactions, rebuild the root at each checkpoint, and compare it with the
+  anchor.
 
 ## Official token
 
 **$EDGE** · `5RLfuXNGArPGHwcCk1wsBWwdJ8cN6Wf97bRj2va7edge`
 
 Only trust this address. Edgenet will never DM you first or ask for a seed phrase or private key.
+
+## License
+
+[MIT](LICENSE)
 
 ---
 
