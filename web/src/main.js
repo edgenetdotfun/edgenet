@@ -60,7 +60,7 @@ function header() {
   const w = wallet.state();
   return `<header class="top">
     <a class="brand" href="/">${logoImg()}<span>${esc(BRAND.name)}</span></a>
-    <nav><a href="/explore">Explore</a><a href="/launch">Launch</a><a href="/gallery">Gallery</a><a href="/id">Quantum ID</a><a href="/" data-go="how">How it works</a><a href="/" data-go="inside">Inside a block</a><a href="/docs">Docs</a></nav>
+    <nav><a href="/explore">Explore</a><a href="/launch">Launch</a><a href="/gallery">Gallery</a><a href="/id">Quantum ID</a><a href="/" data-go="how">How it works</a><a href="/" data-go="inside">Inside a block</a><a href="/stats">Stats</a><a href="/docs">Docs</a></nav>
     <div class="right">
       ${config?.official?.mint ? `<button class="ca" data-copy="${esc(config.official.mint)}"><b>CA</b> ${short(config.official.mint)}</button>` : ''}
       ${BRAND.x ? `<a class="icon" href="${esc(BRAND.x)}" target="_blank" rel="noopener" aria-label="X"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg></a>` : ''}
@@ -213,7 +213,7 @@ async function render() {
   closeWalletMenu();
   const [, page, arg] = location.pathname.split('/');
   config = await api(`/api/config${wallet.state() ? `?wallet=${wallet.state().address}` : ''}`).catch(() => config);
-  const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : homePage();
+  const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'stats' ? statsPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : homePage();
   app.innerHTML = header() + body + footer();
   bindHeader();
   window.scrollTo(0, 0);
@@ -223,6 +223,7 @@ async function render() {
   else if (page === 'gallery') loadGallery();
   else if (page === 'id') loadId();
   else if (page === 'log') loadLog();
+  else if (page === 'stats') loadStats();
   else if (page === 'my-tokens') loadMyTokens();
   else if (page !== 'docs' && page !== 'my-tokens') loadHome(); // the docs page is static: the home loader would write into elements it lacks
 }
@@ -231,7 +232,7 @@ const footer = () => `<footer class="light foot">
   <div class="wrap cols">
     <div class="about"><b>${esc(BRAND.name)}</b><p>Tokens launched on pump.fun and painted into their own blocks on Edgenet, Solana's post-quantum test cluster by an ML-DSA-44 key.</p></div>
     <div><h4>Product</h4><a href="/explore">Explore</a><a href="/gallery">Gallery</a><a href="/id">Quantum ID</a><a href="/launch">Launch a token</a><a href="/docs">Docs</a></div>
-    <div><h4>Protocol</h4><a href="/" data-go="how">How it works</a><a href="/" data-go="inside">Inside a block</a><a href="/log">Transparency log</a></div>
+    <div><h4>Protocol</h4><a href="/" data-go="how">How it works</a><a href="/" data-go="inside">Inside a block</a><a href="/log">Transparency log</a><a href="/stats">Live stats</a></div>
     <div><h4>Elsewhere</h4>${BRAND.x ? `<a href="${esc(BRAND.x)}" target="_blank" rel="noopener">X</a>` : ''}${BRAND.github ? `<a href="${esc(BRAND.github)}" target="_blank" rel="noopener">GitHub</a>` : ''}<a href="https://pump.fun" target="_blank" rel="noopener">pump.fun</a><a href="${esc(config?.edge?.painterUrl || 'https://explorer.solana.com/?cluster=edgenet')}" target="_blank" rel="noopener">Edgenet explorer</a></div>
   </div>
   <div class="wrap legal"><span>© 2026 ${esc(BRAND.name)}.</span></div>
@@ -978,6 +979,60 @@ async function rebuildLogo(c, l) {
 /* ───────────── /log: the transparency log and its mainnet anchors, audited in the browser ───────────── */
 // independent public mainnet RPCs a browser may call: Solana's own (api.mainnet-beta) answers 403 to any page's Origin
 const MAINNET_RPCS = ['https://solana-rpc.publicnode.com', 'https://api.mainnet-beta.solana.com'];
+function statsPage() {
+  return `<main class="wrap logpage statspage">
+    <div class="pixels small" aria-hidden="true"></div>
+    <h1>Edgenet, live.</h1>
+    <p class="sub center">Solana's post-quantum test cluster as it runs right now, and what Edgenet.fun has written to it.</p>
+    <h2 class="pq-title">The network <span class="live" id="slive">live</span></h2>
+    <section class="c-stats" id="snet"></section>
+    <section class="c-stats" id="snet2"></section>
+    <h2 class="pq-title">Written by Edgenet.fun</h2>
+    <section class="c-stats" id="sours"></section>
+    <div class="panel"><div class="ltable" id="skinds"><p class="muted">Loading…</p></div></div>
+    <h2 class="pq-title">Why post-quantum is bigger</h2>
+    <div class="panel sizes" id="ssizes"></div>
+  </main>`;
+}
+const bytesText = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} KB` : `${num(n)} B`);
+// one square per byte, the same size for both schemes, so the difference is seen rather than read
+function byteGrid(canvas, bytes, colors) {
+  const cols = 55, cell = 6, gap = 1, rows = Math.ceil(bytes / cols), dpr = window.devicePixelRatio || 1;
+  const w = cols * (cell + gap) - gap, h = rows * (cell + gap) - gap;
+  canvas.width = w * dpr; canvas.height = h * dpr; canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+  const g = canvas.getContext('2d');
+  g.scale(dpr, dpr);
+  const grad = g.createLinearGradient(0, 0, w, h);
+  colors.forEach((c, i) => grad.addColorStop(i / Math.max(1, colors.length - 1), c));
+  g.fillStyle = grad;
+  for (let i = 0; i < bytes; i++) g.fillRect((i % cols) * (cell + gap), Math.floor(i / cols) * (cell + gap), cell, cell);
+}
+async function loadStats() {
+  const tiles = (list) => list.map(([k, v]) => `<div><span>${esc(k)}</span><b>${v}</b></div>`).join('');
+  const show = (d) => {
+    const n = d.network;
+    $('#snet').innerHTML = tiles([['Transactions', num(n.transactions)], ['Transactions a minute', num(n.txPerMinute)], ['Block height', num(n.blockHeight)], ['Nodes', num(n.nodes)]]);
+    $('#snet2').innerHTML = tiles([['Slot', num(n.slot)], ['Epoch', `${num(n.epoch)} <small class="muted">${Math.round(n.epochProgress * 100)}%</small>`], ['Block time', n.slotMs ? `${num(n.slotMs)} ms` : '–'], ['Version', esc(n.version || '–')]]);
+    $('#slive').classList.toggle('stale', Boolean(n.stale));
+  };
+  let d;
+  try { d = await api('/api/stats'); } catch (e) { $('#skinds').innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  show(d);
+  const o = d.ours;
+  $('#sours').innerHTML = tiles([['Tokens painted', num(o.tokens)], ['Records on Edgenet', num(o.records)], ['ML-DSA signatures written', bytesText(o.signatureBytes)], ['Anchored on mainnet', num(o.anchors)]]);
+  const kinds = Object.entries(o.kinds).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  $('#skinds').innerHTML = `<div class="lrow head srow"><span>Record</span><span>On Edgenet</span></div>${kinds.map(([k, v]) => `<div class="lrow srow"><span>${esc(k === 'checkpoint' ? 'Log checkpoint' : KIND_LABEL[k] || k)}</span><span>${num(v)}</span></div>`).join('')}`;
+  const z = d.sizes, x = (a, b) => (a / b).toFixed(1).replace(/\.0$/, '');
+  $('#ssizes').innerHTML = `
+    <div class="srow2"><div><b>Ed25519</b><span>Solana today · ${num(z.ed25519.signature)} byte signature</span></div><canvas id="sgEd"></canvas></div>
+    <div class="srow2"><div><b>ML-DSA-44</b><span>Edgenet · ${num(z.mldsa44.signature)} byte signature</span></div><canvas id="sgPq"></canvas></div>
+    <p class="muted center">One square is one byte. A post-quantum signature is ${x(z.mldsa44.signature, z.ed25519.signature)}× the size, and its public key ${x(z.mldsa44.publicKey, z.ed25519.publicKey)}× (${num(z.mldsa44.publicKey)} bytes against ${num(z.ed25519.publicKey)}).</p>`;
+  byteGrid($('#sgEd'), z.ed25519.signature, ['#5f5c56', '#8b919c']);
+  byteGrid($('#sgPq'), z.mldsa44.signature, ['#9945ff', '#43b4ca', '#14f195']);
+  const t = setInterval(async () => { if (document.hidden) return; try { show(await api('/api/stats')); } catch {} }, 15_000);
+  cleanup.push(() => clearInterval(t));
+}
+
 function logPage() {
   return `<main class="wrap logpage">
     <div class="pixels small" aria-hidden="true"></div>

@@ -18,6 +18,7 @@ import * as painter from './painter.mjs';
 import * as official from './official.mjs';
 import * as vanity from './vanity.mjs';
 import { ipKey } from './ip.mjs';
+import * as stats from './stats.mjs';
 import * as edge from '../lib/edge.js';
 import { imageToGrid, animationFrames, COLS, ROWS } from '../lib/paint.js';
 
@@ -110,6 +111,7 @@ route('GET', '/api/holders/:id', async ({ params }) => {
 });
 // the transparency log: checkpoints + anchors, its leaves, and proofs anyone can check in their browser (lib/log.js)
 route('GET', '/api/log', async ({ ip }) => { limit(ip, 'log', 300, 600_000); return { ...edgelog.summary(), painter: painter.painter().addressB58 }; });
+route('GET', '/api/stats', async ({ ip }) => { limit(ip, 'stats', 300, 600_000); return { network: await stats.network(), ours: stats.ours(), sizes: stats.SIZES }; });
 route('GET', '/api/log/archive', async ({ query, ip }) => { limit(ip, 'logarchive', 120, 600_000); return { transactions: edgelog.archivePage(Number(query.get('from') || 0), Number(query.get('limit') || 50)) }; });
 route('GET', '/api/log/leaves', async ({ query, ip }) => { limit(ip, 'logleaves', 300, 600_000); return { leaves: edgelog.leavesPage(Number(query.get('from') || 0), Number(query.get('limit') || 1000)) }; });
 route('GET', '/api/log/proof', async ({ query, ip }) => { limit(ip, 'logproof', 600, 600_000); const n = query.get('size'); return edgelog.proof(String(query.get('tx') || ''), n ? Number(n) : null); });

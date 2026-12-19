@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://edgenet.fun">Website</a> ·
   <a href="https://edgenet.fun/log">Transparency log</a> ·
+  <a href="https://edgenet.fun/stats">Live stats</a> ·
   <a href="https://edgenet.fun/docs">Docs</a> ·
   <a href="https://x.com/edgenetdotfun">X</a>
 </p>
@@ -146,6 +147,8 @@ api/            Node server: HTTP API, static site, background workers
   vanity.mjs      pool of `…edge` mint keys
   official.mjs    watches for the official token going live
   social.mjs      Quantum ID, guestbooks, canvases
+  stats.mjs       live Edgenet network numbers (cached) and what the site has written
+  ip.mjs          the client key rate limits use (IPv4 address, IPv6 /64)
   db.mjs          SQLite (node:sqlite) schema and migrations
 lib/            Shared by the server and the browser
   edge.js         Edgenet v2 transactions: ML-DSA-44 signing and verification (SIMD-0759 / SIMD-0385)
