@@ -57,6 +57,15 @@ export async function signTransaction(b64) {
   return bytesToB64(out.signedTransaction);
 }
 
+/** Signs several transactions in ONE wallet prompt (Wallet Standard: one call, several inputs), in order. */
+export async function signTransactions(b64s) {
+  if (!current) throw new Error('Connect a wallet first.');
+  const inputs = b64s.map((b) => ({ account: current.account, transaction: b64ToBytes(b), chain: CHAIN }));
+  const outs = await current.wallet.features['solana:signTransaction'].signTransaction(...inputs);
+  if (outs.length !== b64s.length) throw new Error(`${current.wallet.name} signed ${outs.length} of ${b64s.length} transactions. Try again.`);
+  return outs.map((o) => bytesToB64(o.signedTransaction));
+}
+
 /** Signs plain bytes with the wallet's own key (Wallet Standard solana:signMessage): returns the 64-byte ed25519 signature. */
 export const canSignMessage = () => Boolean(current?.wallet.features['solana:signMessage']);
 export async function signMessage(bytes) {

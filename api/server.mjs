@@ -19,6 +19,7 @@ import * as official from './official.mjs';
 import * as vanity from './vanity.mjs';
 import { ipKey } from './ip.mjs';
 import * as stats from './stats.mjs';
+import * as splits from './splits.mjs';
 import * as edge from '../lib/edge.js';
 import { imageToGrid, animationFrames, COLS, ROWS } from '../lib/paint.js';
 
@@ -91,6 +92,8 @@ route('GET', '/api/config', async ({ query }) => ({
   official: getKv('official', null),
   // pairs besides SOL: $EDGE from the moment it is live
   pairs: { edge: await pairs.view() },
+  // creator fee splits: up to 10 recipients; GitHub accounts and charities on SOL-paired tokens
+  split: { max: 10 },
 }));
 route('GET', '/api/health', async () => ({ ok: true, stats: painter.stats() }));
 route('GET', '/api/edge', async () => {
@@ -158,13 +161,25 @@ route('POST', '/api/launch/prepare', async ({ body, ip }) => { limitHolds(ip, St
 route('GET', '/api/rewards', async ({ query, ip }) => { limit(ip, 'rewards', 240, 600_000); return rewards.view(await rewards.state(String(query.get('wallet') || ''))); });
 route('POST', '/api/rewards/prepare', async ({ body }) => rewards.prepare(String(body.wallet || ''), body.key), { limit: ['rewardsprep', 20, 600_000] });
 route('POST', '/api/rewards/submit', async ({ body }) => rewards.submit({ wallet: String(body.wallet || ''), transaction: body.transaction }), { limit: ['rewardssend', 30, 600_000] });
+// creator fee splits (api/splits.mjs)
+route('GET', '/api/split/charities', async ({ query, ip }) => { limit(ip, 'charities', 600, 600_000); return { charities: splits.searchCharities(query.get('q') || '') }; });
+route('GET', '/api/split/github/:login', async ({ params, ip }) => {
+  limit(ip, 'github', 120, 600_000);
+  const u = await splits.githubUser(String(params.login));
+  if (!u) throw new ApiError('There is no GitHub account with that name.', 404);
+  return u;
+});
+route('POST', '/api/split/lock/prepare', async ({ body }) => splits.prepareRelock({ mint: String(body.mint || ''), wallet: String(body.wallet || '') }), { limit: ['splitlock', 60, 600_000] });
+route('POST', '/api/split/lock/submit', async ({ body }) => splits.submitRelock({ mint: String(body.mint || ''), wallet: String(body.wallet || ''), transaction: body.transaction }), { limit: ['splitlocksub', 60, 600_000] });
+route('POST', '/api/split/payout/prepare', async ({ body }) => splits.preparePayout({ mint: String(body.mint || ''), wallet: String(body.wallet || '') }), { limit: ['payout', 60, 600_000] });
+route('POST', '/api/split/payout/submit', async ({ body }) => splits.submitPayout({ mint: String(body.mint || ''), wallet: String(body.wallet || ''), transaction: body.transaction }), { limit: ['payoutsub', 60, 600_000] });
 route('POST', '/api/launch/submit', async ({ body }) => launch.submit(body), { limit: ['submit', 60, 600_000] });
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.json': 'application/json', '.txt': 'text/plain', '.woff2': 'font/woff2' };
 // The page loads only its own scripts; the browser's verification talks to Edgenet and two mainnet RPCs directly.
 const CSP = [
   "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:",
-  "connect-src 'self' https://edgenet.solana.com https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com",
+  "connect-src 'self' https://api.github.com https://edgenet.solana.com https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com",
   "font-src 'self' data:", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
 ].join('; ');
 const PAGE_HEADERS = { 'content-security-policy': CSP, 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' };

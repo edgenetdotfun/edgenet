@@ -8,7 +8,8 @@ import bs58 from 'bs58';
 import { holdersRoot, sha256Hex, parseRecord, parseMessage, MESSAGE_MAX_CHARS } from '../../lib/records.js';
 import { leafHash, mth, verifyInclusion, verifyConsistency, toHex, fromHex, parseShard, parseAnchor } from '../../lib/log.js';
 import { decode as rsDecode } from '../../lib/rs.js';
-import { checkTx } from '../../lib/txcheck.js';
+import { checkTx, checkSplit } from '../../lib/txcheck.js';
+import * as SPL from '../../lib/split.js';
 const b64Bytes = (b64) => Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -500,10 +501,142 @@ const rewardsNow = () => document.querySelector('#rewards button.on')?.dataset.r
 function rewardsField() {
   if (!config?.holderRewards) return ''; // the official coin, before it is live, keeps its creator fee
   return `<div class="field"><span>Creator rewards</span>
-    <div class="tabs pairs two" id="rewards" role="radiogroup">
+    <div class="tabs pairs" id="rewards" role="radiogroup">
       <button type="button" class="on" data-rewards="holders" role="radio" aria-checked="true">Holders</button>
       <button type="button" data-rewards="deployer" role="radio" aria-checked="false">Deployer</button>
+      <button type="button" data-rewards="split" role="radio" aria-checked="false">Split</button>
+    </div>
+    <div class="splitbox" id="splitbox" hidden>
+      <div class="srows" id="srows"></div>
+      <div class="sfoot"><button type="button" class="btn ghost" id="sadd">Add recipient</button><small id="ssum"></small></div>
+      <small class="muted">Up to ${SPL.MAX_RECIPIENTS} wallets, GitHub accounts or charities. Locked for good at launch.</small>
     </div></div>`;
+}
+
+/* ── creator fee split: the recipient editor ── */
+const splitExpected = (mint, checked, pair) => ({ holders: SPL.shareholders(mint, checked, { pair }), charities: checked.filter((r) => r.kind === 'charity').map((r) => SPL.donationFeeAddress(mint, r.id)), pair });
+const KIND_HINT = { wallet: 'Wallet address', github: 'GitHub username', charity: 'Search charities' };
+function splitRow(kind = 'wallet', value = '', pct = '') {
+  const sol = pairNow() === 'sol';
+  return `<div class="srow" data-kind="${kind}">
+    <select class="skind" aria-label="Recipient type">
+      <option value="wallet"${kind === 'wallet' ? ' selected' : ''}>Wallet</option>
+      <option value="github"${kind === 'github' ? ' selected' : ''}${sol ? '' : ' disabled'}>GitHub</option>
+      <option value="charity"${kind === 'charity' ? ' selected' : ''}${sol ? '' : ' disabled'}>Charity</option>
+    </select>
+    <div class="sval"><input class="sid" value="${esc(value)}" placeholder="${KIND_HINT[kind]}" autocomplete="off" spellcheck="false" aria-label="Recipient"><small class="sinfo"></small><div class="spick" hidden></div></div>
+    <label class="spct"><input class="sp" inputmode="decimal" value="${esc(pct)}" placeholder="0" aria-label="Share in percent"><span>%</span></label>
+    <button type="button" class="sdel" aria-label="Remove">×</button>
+  </div>`;
+}
+const ghCache = new Map();
+// GitHub's own answer, read here in the browser: the account id the split must pay
+async function githubId(login) {
+  const k = login.toLowerCase();
+  if (!ghCache.has(k)) ghCache.set(k, fetch(`https://api.github.com/users/${encodeURIComponent(login)}`).then(async (r) => (r.ok ? r.json() : r.status === 404 ? null : Promise.reject(new Error('GitHub did not answer. Try again in a minute.')))).then((u) => (u?.id ? { id: String(u.id), login: u.login } : null)).catch((e) => { ghCache.delete(k); throw e; }));
+  return ghCache.get(k);
+}
+function splitSum() {
+  const rows = [...document.querySelectorAll('#srows .srow')];
+  const total = rows.reduce((a, r) => a + (Math.round(Number(r.querySelector('.sp').value.replace(',', '.')) * 100) || 0), 0);
+  const el = $('#ssum');
+  if (el) { el.textContent = `Total ${total / 100}%`; el.classList.toggle('err', total !== 10_000); }
+  const add = $('#sadd'); if (add) add.disabled = rows.length >= SPL.MAX_RECIPIENTS;
+  for (const d of document.querySelectorAll('#srows .sdel')) d.disabled = rows.length < 2;
+}
+function splitPairChanged() {
+  const sol = pairNow() === 'sol';
+  for (const o of document.querySelectorAll('#srows .skind option[value="github"], #srows .skind option[value="charity"]')) o.disabled = !sol;
+  for (const r of document.querySelectorAll('#srows .srow')) {
+    const info = r.querySelector('.sinfo');
+    if (!sol && r.dataset.kind !== 'wallet') { info.textContent = 'GitHub accounts and charities share the fee of SOL-paired tokens only.'; info.className = 'sinfo err'; }
+    else if (info.classList.contains('err') && /SOL-paired/.test(info.textContent)) { info.textContent = ''; info.className = 'sinfo'; }
+  }
+}
+async function checkRow(r) {
+  const kind = r.dataset.kind, v = r.querySelector('.sid').value.trim(), info = r.querySelector('.sinfo');
+  const say = (t, cls = '') => { info.textContent = t; info.className = `sinfo ${cls}`; };
+  delete r.dataset.gid; delete r.dataset.login;
+  if (kind === 'wallet') return say(!v || SPL.isAddress(v) ? '' : 'Not a Solana address.', v && !SPL.isAddress(v) ? 'err' : '');
+  if (kind === 'github') {
+    const login = v.replace(/^@/, '').replace(/^https?:\/\/github\.com\//i, '').replace(/\/.*$/, '');
+    if (!login) return say('');
+    if (!SPL.GITHUB_LOGIN.test(login)) return say('Not a GitHub username.', 'err');
+    say('Checking GitHub…');
+    try {
+      const u = await githubId(login);
+      if (r.querySelector('.sid').value.trim() !== v) return;
+      if (!u) return say('No GitHub account with that name.', 'err');
+      r.dataset.gid = u.id; r.dataset.login = u.login;
+      say(`@${u.login} · claims it on pump.fun`, 'ok');
+    } catch (e) { say(e.message, 'err'); }
+  }
+}
+async function drawCharities(r) {
+  const v = r.querySelector('.sid').value.trim(), pick = r.querySelector('.spick');
+  if (r.dataset.cid && r.dataset.cname === v) { pick.hidden = true; return; }
+  delete r.dataset.cid; delete r.dataset.cname;
+  r.querySelector('.sinfo').textContent = '';
+  if (v.length < 2) { pick.hidden = true; return; }
+  const res = await api(`/api/split/charities?q=${encodeURIComponent(v)}`).catch(() => ({ charities: [] }));
+  if (r.querySelector('.sid').value.trim() !== v) return;
+  pick.innerHTML = res.charities.length ? res.charities.map((c) => `<button type="button" class="pairrow crow" data-cid="${esc(c.id)}" data-cname="${esc(c.name)}"><b></b><span>${esc(c.name)}</span><em class="muted">${esc(c.place || '')}</em></button>`).join('') : '<p class="muted">No charity matches.</p>';
+  pick.hidden = false;
+}
+// what the launcher entered: as sent to the server (GitHub by username) and as the browser checks it (GitHub by id)
+function readSplit() {
+  const rows = [...document.querySelectorAll('#srows .srow')];
+  const sent = [], checked = [];
+  for (const r of rows) {
+    const kind = r.dataset.kind, v = r.querySelector('.sid').value.trim(), bps = Math.round(Number(r.querySelector('.sp').value.replace(',', '.')) * 100);
+    if (!v) throw new Error('Fill in every recipient of the split, or remove it.');
+    if (!(bps > 0)) throw new Error('Give every recipient a share.');
+    if (kind === 'wallet') { if (!SPL.isAddress(v)) throw new Error(`${short(v) || v} is not a Solana address.`); sent.push({ kind, id: v, bps }); checked.push({ kind, id: v, bps }); }
+    if (kind === 'github') { if (!r.dataset.gid) throw new Error(`Check the GitHub username ${v}.`); sent.push({ kind, id: r.dataset.login, bps }); checked.push({ kind, id: r.dataset.gid, bps }); }
+    if (kind === 'charity') { if (!r.dataset.cid) throw new Error('Pick each charity from the list.'); sent.push({ kind, id: r.dataset.cid, bps }); checked.push({ kind, id: r.dataset.cid, bps }); }
+  }
+  SPL.shareholders(SPL.sharingConfigAddress('11111111111111111111111111111111'), checked, { pair: pairNow() === 'sol' ? 'sol' : 'pair' }); // the same rules as the server, before anything is pinned
+  return { sent, checked };
+}
+function bindSplit(f) {
+  const box = $('#splitbox');
+  if (!box) return;
+  const rows = $('#srows');
+  const start = () => { if (!rows.children.length) { rows.insertAdjacentHTML('beforeend', splitRow('wallet', wallet.state()?.address || '', '100')); splitSum(); } };
+  f.addEventListener('click', (e) => {
+    const rb = e.target.closest('#rewards button[data-rewards]');
+    if (rb) { box.hidden = rb.dataset.rewards !== 'split'; if (!box.hidden) start(); }
+    if (e.target.closest('#pairs button[data-pair], #pairlist .pairrow')) setTimeout(splitPairChanged, 0);
+    if (e.target.id === 'sadd') { rows.insertAdjacentHTML('beforeend', splitRow()); splitPairChanged(); splitSum(); rows.lastElementChild.querySelector('.sid').focus(); }
+    const del = e.target.closest('.sdel');
+    if (del && !del.disabled) { del.closest('.srow').remove(); splitSum(); }
+    const c = e.target.closest('.crow');
+    if (c) {
+      const r = c.closest('.srow');
+      r.dataset.cid = c.dataset.cid; r.dataset.cname = c.dataset.cname;
+      r.querySelector('.sid').value = c.dataset.cname;
+      r.querySelector('.spick').hidden = true;
+      const i = r.querySelector('.sinfo'); i.textContent = 'Paid through Donate.gg'; i.className = 'sinfo ok';
+    }
+  });
+  f.addEventListener('change', (e) => {
+    if (!e.target.classList.contains('skind')) return;
+    const r = e.target.closest('.srow');
+    r.dataset.kind = e.target.value;
+    const inp = r.querySelector('.sid'); inp.value = ''; inp.placeholder = KIND_HINT[e.target.value];
+    for (const k of ['gid', 'login', 'cid', 'cname']) delete r.dataset[k];
+    r.querySelector('.sinfo').textContent = ''; r.querySelector('.spick').hidden = true;
+    inp.focus();
+  });
+  const timers = new WeakMap();
+  f.addEventListener('input', (e) => {
+    const r = e.target.closest('.srow');
+    if (!r) return;
+    if (e.target.classList.contains('sp')) return splitSum();
+    if (!e.target.classList.contains('sid')) return;
+    clearTimeout(timers.get(r));
+    timers.set(r, setTimeout(() => (r.dataset.kind === 'charity' ? drawCharities(r) : checkRow(r)), r.dataset.kind === 'wallet' ? 0 : 350));
+  });
 }
 const isAddr = (s) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
 function pairField() {
@@ -688,6 +821,7 @@ function bindLaunch() {
     } else if ($('#pairpick')) $('#pairpick').hidden = true;
     choose(b);
   });
+  bindSplit(f);
   let pq;
   f.addEventListener('input', (e) => { if (e.target.id === 'pairq-in') { clearTimeout(pq); pq = setTimeout(drawPairList, 200); } });
   f.addEventListener('keydown', (e) => { if (e.target.id === 'pairq-in' && e.key === 'Enter') e.preventDefault(); });
@@ -711,7 +845,9 @@ function bindLaunch() {
       st.textContent = 'Preparing: pinning your logo and building the transaction…';
       const fd = Object.fromEntries(new FormData(f));
       if (fd.message?.trim() && fd.signMessage === 'on' && !wallet.canSignMessage()) throw new Error(`${wallet.state().name} cannot sign messages. Untick "Sign it with my wallet", or use Phantom, Solflare or Backpack.`);
-      const prep = await api('/api/launch/prepare', { wallet: wallet.state().address, name: fd.name, symbol: fd.symbol, description: fd.description, twitter: fd.twitter, website: fd.website, devBuySol: fd.devBuySol || 0, pair: pairNow(), rewards: rewardsNow(), message: fd.message || '', signMessage: fd.signMessage === 'on', imageData });
+      const rewards = document.querySelector('#rewards') ? rewardsNow() : 'holders';
+      const sp = rewards === 'split' ? readSplit() : null;
+      const prep = await api('/api/launch/prepare', { wallet: wallet.state().address, name: fd.name, symbol: fd.symbol, description: fd.description, twitter: fd.twitter, website: fd.website, devBuySol: fd.devBuySol || 0, pair: pairNow(), rewards, split: sp?.sent, message: fd.message || '', signMessage: fd.signMessage === 'on', imageData });
       // the deployer's signature on their message: the exact statement the server returned, checked again before sending
       let messageSig = null;
       if (prep.messageStatement) {
@@ -719,11 +855,18 @@ function bindLaunch() {
         messageSig = bs58.encode(await wallet.signMessage(new TextEncoder().encode(prep.messageStatement)));
       }
       // checked here, in this browser, before the wallet sees it: only what a launch needs, spending only the dev buy
-      checkTx(b64Bytes(prep.transaction), { kind: 'launch', payer: wallet.state().address, mint: prep.mint, devBuyLamports: BigInt(Math.round(Number(fd.devBuySol || 0) * 1e9)), name: fd.name, symbol: fd.symbol, rewards: document.querySelector('#rewards') ? rewardsNow() : null });
-      st.textContent = 'Approve the launch in your wallet…';
-      const signed = await wallet.signTransaction(prep.transaction);
+      // a split: the recipients worked out HERE from what was typed (GitHub ids read from GitHub), and every transaction
+      // must lock exactly them, once
+      const split = sp ? splitExpected(prep.mint, sp.checked, prep.pair || 'sol') : null;
+      const payer = wallet.state().address;
+      const sums = [checkTx(b64Bytes(prep.transaction), { kind: 'launch', payer, mint: prep.mint, devBuyLamports: BigInt(Math.round(Number(fd.devBuySol || 0) * 1e9)), name: fd.name, symbol: fd.symbol, rewards: document.querySelector('#rewards') ? rewards : null, split })];
+      if (split && prep.lockTransaction) sums.push(checkTx(b64Bytes(prep.lockTransaction), { kind: 'lock', payer, mint: prep.mint, split }));
+      if (split) checkSplit(sums, { split });
+      else if (prep.lockTransaction) throw new Error('This transaction was not signed: it came with a split you did not ask for.');
+      st.textContent = prep.lockTransaction ? 'Approve the launch and its split in your wallet…' : 'Approve the launch in your wallet…';
+      const [signed, lockSigned] = prep.lockTransaction ? await wallet.signTransactions([prep.transaction, prep.lockTransaction]) : [await wallet.signTransaction(prep.transaction)];
       st.textContent = 'Sending to Solana…';
-      const r = await api('/api/launch/submit', { mint: prep.mint, transaction: signed, messageSig });
+      const r = await api('/api/launch/submit', { mint: prep.mint, transaction: signed, lockTransaction: lockSigned || null, messageSig });
       st.textContent = r.status === 'live' ? 'Live. Taking you to your token…' : 'Sent. Waiting for it to confirm…';
       setTimeout(() => go(`/coin/${prep.mint}`), 800);
     } catch (err) {
@@ -734,6 +877,65 @@ function bindLaunch() {
 }
 
 /* ───────────── token ───────────── */
+const SPLIT_STATUS = { locked: 'Locked', failed: 'Locked with other recipients', unlocked: 'Not locked yet', pending: 'Locking…', prepared: 'Locking…' };
+function splitPanel(c) {
+  const s = c.split, mine = wallet.state()?.address === c.launcher, unit = s.symbol === 'SOL' ? 'SOL' : `$${esc(s.symbol)}`;
+  const who = (r) => (r.kind === 'wallet' ? ext(r.url, short(r.address), 'mono') : ext(r.url, esc(r.label || (r.kind === 'github' ? 'GitHub' : 'Charity'))));
+  return `<article class="panel splitpanel" id="splitpanel">
+    <h2>Creator fee split</h2>
+    <p>${s.status === 'locked' ? 'pump.fun shares the creator fee between these recipients. The split is locked for good.' : s.status === 'failed' ? 'This token was locked with other recipients than it launched with.' : 'pump.fun has not locked this split yet. Until it is, the creator fee goes to the launcher.'}</p>
+    <div class="prows">
+      ${s.recipients.map((r) => row(who(r), `${r.bps / 100}%`)).join('')}
+      ${row('Status', SPLIT_STATUS[s.status] || esc(s.status))}
+      ${s.status === 'locked' ? row('Waiting', s.waiting != null && s.decimals != null ? `${units(s.waiting, s.decimals)} ${unit}` : '–') : ''}
+      ${row('Fee account', ext(`https://solscan.io/account/${s.config}`, short(s.config), 'mono'))}
+    </div>
+    <div class="sbtns">${s.status === 'locked' ? `<button class="btn" id="payout"${s.payable ? '' : ' disabled'}>Pay out</button>` : mine && s.status === 'unlocked' ? '<button class="btn" id="relock">Lock the split</button>' : ''}</div>
+    <p class="status" id="splitst"></p>
+  </article>`;
+}
+function bindSplitPanel(c) {
+  const st = () => $('#splitst');
+  const refresh = async () => {
+    const n = await api(`/api/coins/${c.mint}`).catch(() => null);
+    const old = $('#splitpanel');
+    if (n?.split && old) { old.outerHTML = splitPanel(n); bindSplitPanel(n); }
+  };
+  if (['pending', 'prepared'].includes(c.split.status)) { const t = setTimeout(() => location.pathname === `/coin/${c.mint}` && refresh(), 5000); cleanup.push(() => clearTimeout(t)); }
+  $('#payout')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    try {
+      if (!wallet.state()) await pickWallet();
+      b.disabled = true; st().textContent = 'Building the payout…';
+      const payer = wallet.state().address;
+      const prep = await api('/api/split/payout/prepare', { mint: c.mint, wallet: payer });
+      // checked here: a payout only moves the token's own fees to its recipients; your wallet pays the fee and nothing else
+      checkTx(b64Bytes(prep.transaction), { kind: 'payout', payer, mint: c.mint });
+      st().textContent = 'Approve the payout in your wallet…';
+      const signed = await wallet.signTransaction(prep.transaction);
+      st().textContent = 'Sending to Solana…';
+      await api('/api/split/payout/submit', { mint: c.mint, wallet: payer, transaction: signed });
+      st().textContent = 'Paid out.';
+      setTimeout(refresh, 1200);
+    } catch (err) { st().textContent = err.message; b.disabled = false; }
+  });
+  $('#relock')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    try {
+      b.disabled = true; st().textContent = 'Building the lock…';
+      const payer = wallet.state().address;
+      const prep = await api('/api/split/lock/prepare', { mint: c.mint, wallet: payer });
+      const split = splitExpected(c.mint, prep.recipients, prep.pair);
+      checkSplit([checkTx(b64Bytes(prep.transaction), { kind: 'lock', payer, mint: c.mint, split })], { split, configExists: !prep.createsConfig });
+      st().textContent = 'Approve the lock in your wallet…';
+      const signed = await wallet.signTransaction(prep.transaction);
+      st().textContent = 'Sending to Solana…';
+      const r = await api('/api/split/lock/submit', { mint: c.mint, wallet: payer, transaction: signed });
+      st().textContent = r.status === 'locked' ? 'Locked.' : 'Sent. Waiting for it to confirm…';
+      setTimeout(refresh, 1200);
+    } catch (err) { st().textContent = err.message; b.disabled = false; }
+  });
+}
 const ext = (url, text, cls = '') => (url ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : '–');
 const row = (k, v) => `<div class="prow"><span>${k}</span><b>${v}</b></div>`;
 async function loadCoin(mint) {
@@ -779,7 +981,7 @@ async function loadCoin(mint) {
         </div>
       </article>
       <div class="c-side">
-        <article class="panel">
+        ${c.split ? splitPanel(c) : `<article class="panel">
           <h2>${c.holderRewards ? 'Holder rewards' : 'Creator rewards'}</h2>
           <p>${c.holderRewards
             ? `This token launched with pump.fun's holder rewards.`
@@ -790,7 +992,7 @@ async function loadCoin(mint) {
             ${row('Creator fee', c.holderRewards ? 'to holders' : 'to the launcher')}
             ${row(c.holderRewards ? 'Rewards account' : 'Paid to', ext(pr.rewardsUrl, short(pr.rewardsAccount), 'mono'))}
           </div>
-        </article>
+        </article>`}
         <article class="panel">
           <h2>Launch</h2>
           <div class="prows">
@@ -807,6 +1009,7 @@ async function loadCoin(mint) {
       </div>
     </section>
     ${painted ? '<section class="pq" id="pq"></section><section class="community" id="community"></section>' : ''}`;
+  if (c.split) bindSplitPanel(c);
   if (painted) {
     // the painting draws in row by row; an animated logo then plays its recorded frames on a loop
     let stopFrames = null, anim = null, drawn = false;

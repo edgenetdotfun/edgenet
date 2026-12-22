@@ -1,6 +1,8 @@
 // The board: coins launched here, their painting, and their market cap.
 // Market caps: one batched curve read for the whole board, shared and cached 30 s (an RPC limit is a BURST limit).
 // A graduated coin's curve reads ALL ZEROES: it is priced from its PumpSwap pool, never from the curve.
+import * as splits from './splits.mjs';
+import { sharingConfigAddress } from '../lib/feeshare.mjs';
 import { PublicKey } from '@solana/web3.js';
 import { all, one, getKv } from './db.mjs';
 import * as sol from './sol.mjs';
@@ -84,9 +86,11 @@ const paintView = (r) => ({
   bytes: r.paint_bytes,
   paintedAt: r.painted_at,
 });
+// where the creator fee goes: the holder-rewards account, a split's sharing config (pump.fun's own), or the launcher
+const rewardsAccount = (r) => (r.holder_rewards ? holderRewardsAddress(new PublicKey(r.mint)).toBase58() : r.split_json ? sharingConfigAddress(r.mint).toBase58() : r.launcher);
 const coinView = (r, caps, { grid = false } = {}) => ({
   mint: r.mint, name: r.name, symbol: r.symbol, description: r.description, image: r.image, launcher: r.launcher,
-  socials: JSON.parse(r.socials_json || '{}'), holderRewards: Boolean(r.holder_rewards), liveAt: r.live_at,
+  socials: JSON.parse(r.socials_json || '{}'), holderRewards: Boolean(r.holder_rewards), splitRewards: Boolean(r.split_json), liveAt: r.live_at,
   pumpUrl: `https://pump.fun/coin/${r.mint}`,
   official: getKv('official', null)?.mint === r.mint,
   devBuySol: Number(BigInt(r.dev_buy_lamports || '0')) / 1e9,
@@ -98,8 +102,8 @@ const coinView = (r, caps, { grid = false } = {}) => ({
     launcherUrl: `https://solscan.io/account/${r.launcher}`,
     launchTx: r.sig || null,
     launchTxUrl: r.sig ? `https://solscan.io/tx/${r.sig}` : null,
-    rewardsAccount: r.holder_rewards ? holderRewardsAddress(new PublicKey(r.mint)).toBase58() : r.launcher,
-    rewardsUrl: `https://solscan.io/account/${r.holder_rewards ? holderRewardsAddress(new PublicKey(r.mint)).toBase58() : r.launcher}`,
+    rewardsAccount: rewardsAccount(r),
+    rewardsUrl: `https://solscan.io/account/${rewardsAccount(r)}`,
     metadataUrl: /^https:\/\//.test(r.metadata_uri || '') ? r.metadata_uri : null,
   },
   cap: caps?.[r.mint] ?? null,
@@ -147,7 +151,9 @@ export async function get(mint) {
   if (!r) throw new ApiError('No such token here', 404);
   if (r.status !== 'live') return { mint, status: r.status, name: r.name, symbol: r.symbol, image: r.image, error: r.status === 'failed' ? r.error : null };
   const caps = await capsShared().catch(() => ({}));
-  return { status: 'live', ...coinView(r, caps, { grid: true }) };
+  // a split's recipients and lock status (and what waits to be paid out, read from the chain)
+  const split = r.split_json ? await splits.view(r).catch(() => null) : null;
+  return { status: 'live', ...coinView(r, caps, { grid: true }), split };
 }
 
 /** The Edgenet gallery: every painted block by height, with what this site has written to Edgenet in total. */

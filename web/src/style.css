@@ -642,3 +642,35 @@ header.top.open .menu-btn { background: rgba(255, 255, 255, .08); }
   .tabs button { padding: 8px 13px; }
 }
 @media (hover: none) { .card:hover, .btn:hover { transform: none; } }
+
+/* ── creator fee split ── */
+.splitbox { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.splitbox[hidden] { display: none !important; }
+.srows { display: flex; flex-direction: column; gap: 8px; }
+.srow { display: grid; grid-template-columns: 104px 1fr 86px 34px; gap: 8px; align-items: start; }
+.srow select, .srow input { width: 100%; }
+.srow select { height: 42px; background: var(--panel); color: inherit; border: 1px solid var(--edge, var(--line)); border-radius: 10px; padding: 0 8px; font: inherit; }
+.sval { display: flex; flex-direction: column; gap: 4px; min-width: 0; position: relative; }
+.sinfo { font-size: 12px; color: var(--muted); }
+.sinfo:empty { display: none; }
+.sinfo.ok { color: var(--accent, #14f195); }
+.sinfo.err, #ssum.err { color: #ff6b6b; }
+.spick { border: 1px solid var(--edge, var(--line)); border-radius: 10px; background: var(--panel); padding: 4px; max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.spick[hidden] { display: none !important; }
+.spick .crow { grid-template-columns: 0 1fr auto; gap: 8px; }
+.spick p { margin: 8px; font-size: 13px; }
+.srow .spct { display: flex; flex-direction: row; align-items: center; gap: 4px; margin: 0; }
+.srow .spct span { color: var(--muted); }
+.spct input { text-align: right; }
+.sdel { height: 42px; border: 1px solid var(--edge, var(--line)); background: transparent; color: var(--muted); border-radius: 10px; cursor: pointer; font-size: 18px; }
+.sdel:disabled { opacity: .35; cursor: not-allowed; }
+.sfoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.sfoot .btn { padding: 8px 14px; }
+.splitpanel .prows a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sbtns:empty { display: none; }
+.sbtns { margin-top: 12px; }
+@media (max-width: 560px) {
+  .srow { grid-template-columns: 1fr 86px 34px; }
+  .srow .skind { grid-column: 1 / -1; }
+}
+.splitbox > small { color: var(--muted); font-size: 12px; }

@@ -31,10 +31,10 @@ const msgHash = (tx) => createHash('sha256').update(tx.message.serialize()).dige
 let rent0 = null;
 const vaultRent = async () => (rent0 ??= BigInt(await sol.conn.getMinimumBalanceForRentExemption(0)));
 
-/** The wallet's deployer-rewards tokens launched here. */
+/** The wallet's deployer-rewards tokens launched here (a split token's fee belongs to its recipients: not claimable here). */
 function coinsOf(wallet) {
   return all(`SELECT mint, symbol, name, image, pair_mint, pair_symbol FROM launches
-    WHERE launcher = ? AND status = 'live' AND holder_rewards = 0 ORDER BY live_at DESC`, wallet);
+    WHERE launcher = ? AND status = 'live' AND holder_rewards = 0 AND split_json IS NULL ORDER BY live_at DESC`, wallet);
 }
 
 /** Everything waiting for `wallet`, grouped by the currency it is paid in. */

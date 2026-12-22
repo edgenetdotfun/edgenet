@@ -18,6 +18,8 @@ import * as vanity from './vanity.mjs';
 import { createV2Ix, bondingCurveAddress, buyExactSolInIx, ataIdempotentIx, holderRewardsAddress, loadGlobal, tokensForSol, loadLookupTable, ata } from '../lib/pump.mjs';
 import { quoteReserves, quoteFirstBuy, firstBuyIxs } from '../lib/pair.mjs';
 import * as pairs from './pairs.mjs';
+import * as splits from './splits.mjs';
+import { createSharingConfigIx } from '../lib/feeshare.mjs';
 
 export const NAME_MAX = 32;
 export const SYMBOL_MAX = 10;
@@ -74,6 +76,8 @@ export const officialPending = (launcher) => String(launcher) === OFFICIAL_WALLE
 export const holderRewardsFor = (launcher, coin) => !(officialPending(launcher) && (coin === undefined || isOfficialCoin(coin)));
 /** Called (after commit) every time a coin goes live; official.mjs listens to open launching the same second. */
 export const onLive = [];
+// a split launch: its lock is sent (or, locked in the launch itself, read back) the moment the token is live
+onLive.push((row) => (row.split_json ? splits.afterLive(row) : null));
 export const PUBLIC_URL = env('PUBLIC_URL', `http://127.0.0.1:${num('PORT', 5610)}`).replace(/\/$/, '');
 export const configured = () => Boolean(PUBLIC_URL) && (!PROD || /^https:\/\//.test(PUBLIC_URL));
 /** Launching opens on command (scripts/launch-gate.mjs open|close, or LAUNCH_OPEN=1). */
@@ -122,15 +126,17 @@ export function validate(body) {
   const raw = String(body.pair || 'sol').trim();
   const pair = ['sol', 'edge'].includes(raw.toLowerCase()) ? raw.toLowerCase() : raw;
   if (!['sol', 'edge'].includes(pair) && !sol.isAddress(pair)) throw new ApiError('Pick a pair: SOL, $EDGE or a token address.');
-  // who earns the creator fee: 'holders' (pump.fun's holder rewards) or 'deployer' (the launching wallet)
+  // who earns the creator fee: 'holders' (pump.fun's holder rewards), 'deployer' (the launching wallet), or 'split'
+  // (shared between up to 10 recipients through pump.fun's fee sharing, locked at launch: api/splits.mjs)
   const rewards = String(body.rewards || 'holders').toLowerCase();
-  if (!['holders', 'deployer'].includes(rewards)) throw new ApiError('Creator rewards go to holders or to the deployer.');
+  if (!['holders', 'deployer', 'split'].includes(rewards)) throw new ApiError('Creator rewards go to holders, to the deployer, or are split.');
+  const split = rewards === 'split' ? body.split : null;
   // the deployer's message for Edgenet (optional), and whether their wallet signs it
   const message = cleanMessage(body.message);
   if ([...message].length > MESSAGE_MAX_CHARS) throw new ApiError(`The message is at most ${MESSAGE_MAX_CHARS} characters.`);
   if (hasLink(message)) throw new ApiError('Links cannot be written to Edgenet: take the link out of the message.');
   const signMessage = Boolean(message) && body.signMessage === true;
-  return { name, symbol, description, socials, devBuyLamports, pair, rewards, message, signMessage };
+  return { name, symbol, description, socials, devBuyLamports, pair, rewards, split, message, signMessage };
 }
 
 /** An uploaded image (base64 data URL). The type comes from the bytes, never from the label. */
@@ -180,41 +186,70 @@ const pinOrStub = async (args) => (env('PIN_STUB', '') === '1' && !PROD ? { uri:
 /**
  * The launch: ONE transaction, create_v2 (+ the dev buy). `quote` (a resolveQuote result): paired with that token, and the
  * dev buy is pump.fun's multi_hop_swap SOL → pair → coin in the same transaction, through the pair lookup table.
+ * `split` (recipients with addresses, api/splits.mjs): fee sharing switched on and locked in the SAME transaction when it
+ * fits; otherwise the lock (and, if need be, the switch) is a second transaction, signed by the wallet with the first and
+ * sent the moment the launch lands. The dev buy comes before fee sharing, so it is the same buy as without a split.
  */
-export async function buildLaunchTx({ mint, launcher, form, uri, holderRewards = true, quote = null }) {
+export async function buildLaunchTx({ mint, launcher, form, uri, holderRewards = true, quote = null, split = null }) {
   const l = new PublicKey(launcher);
-  const create = await createV2Ix(sol.conn, { mint: mint.publicKey, user: l, name: form.name, symbol: form.symbol, uri, creator: l, holderRewards, quote });
+  const create = await createV2Ix(sol.conn, { mint: mint.publicKey, user: l, name: form.name, symbol: form.symbol, uri, creator: l, holderRewards: split ? false : holderRewards, quote });
   const dev = form.devBuyLamports || 0n;
-  const ixs = [ComputeBudgetProgram.setComputeUnitLimit({ units: dev > 0n ? (quote ? 450_000 : 320_000) : quote ? 250_000 : 200_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: PRIORITY }), create];
+  const buyIxs = [];
   if (dev > 0n && quote) {
     // minOut 90% of the estimate: the estimate already errs low on fees; the rest covers $EDGE moving while the wallet signs
     const { global, tokens } = await devBuyQuote(dev, quote);
-    ixs.push(...(await firstBuyIxs(sol.conn, global, { mint: mint.publicKey, user: l, q: quote, lamports: dev, minOut: (tokens * 90n) / 100n })));
+    buyIxs.push(...(await firstBuyIxs(sol.conn, global, { mint: mint.publicKey, user: l, q: quote, lamports: dev, minOut: (tokens * 90n) / 100n })));
   } else if (dev > 0n) {
-    // the curve's creator is the holder-rewards PDA, or the launcher on the first coin: its creator vault is in the buy
-    const creator = holderRewards ? holderRewardsAddress(mint.publicKey) : l;
+    // the curve's creator is the holder-rewards PDA, or the launcher (deployer rewards, or a split before it is switched on)
+    const creator = holderRewards && !split ? holderRewardsAddress(mint.publicKey) : l;
     const { global, tokens } = await devBuyQuote(dev);
-    ixs.push(ataIdempotentIx(l, l, mint.publicKey));
-    ixs.push(await buyExactSolInIx(sol.conn, global, { mint: mint.publicKey, user: l, creator, lamports: dev, minTokensOut: (tokens * 97n) / 100n }));
+    buyIxs.push(ataIdempotentIx(l, l, mint.publicKey));
+    buyIxs.push(await buyExactSolInIx(sol.conn, global, { mint: mint.publicKey, user: l, creator, lamports: dev, minTokensOut: (tokens * 97n) / 100n }));
   }
+  const units = (dev > 0n ? (quote ? 450_000 : 320_000) : quote ? 250_000 : 200_000);
+  const budget = (u) => [ComputeBudgetProgram.setComputeUnitLimit({ units: u }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: PRIORITY })];
   const { blockhash } = await sol.conn.getLatestBlockhash('confirmed');
-  const build = (luts) => new VersionedTransaction(new TransactionMessage({ payerKey: l, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message(luts));
+  const build = (ixs, luts) => new VersionedTransaction(new TransactionMessage({ payerKey: l, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message(luts));
   const size = (t) => { try { return t.serialize().length; } catch { return Infinity; } }; // over the limit, serialize throws
-  let tx = build([]);
-  if (size(tx) > MAX_TX_BYTES) {
+  // the smallest form of a transaction: no table, the launch table, + the pair's table (paired dev buy)
+  const smallest = async (ixs, { pairTable = false } = {}) => {
+    let tx = build(ixs, []);
+    if (size(tx) <= MAX_TX_BYTES) return tx;
     const lut = await lookupTable();
-    if (!lut && dev > 0n) throw new ApiError('Dev buys are not switched on yet. Launch without one, or try again later.', 503);
+    if (!lut && dev > 0n && ixs.includes(buyIxs[buyIxs.length - 1])) throw new ApiError('Dev buys are not switched on yet. Launch without one, or try again later.', 503);
     const tables = lut ? [lut] : [];
-    if (quote && dev > 0n) {
+    if (pairTable) {
       const pl = await pairs.pairLut(quote.mint);
       if (!pl) throw new ApiError('Dev buys with this pair switch on shortly. Launch without one, or pair with SOL.', 503);
       tables.push(pl);
     }
-    tx = build(tables);
+    tx = build(ixs, tables);
+    return size(tx) <= MAX_TX_BYTES ? tx : null;
+  };
+  const pairTable = Boolean(quote && dev > 0n);
+  if (!split) {
+    const tx = await smallest([...budget(units), create, ...buyIxs], { pairTable });
+    if (!tx) throw new ApiError('This launch does not fit in one transaction. Try a shorter name.', 400);
+    tx.sign([mint]);
+    return { tx, hash: msgHash(tx) };
   }
-  if (size(tx) > MAX_TX_BYTES) throw new ApiError('This launch does not fit in one transaction. Try a shorter name.', 400);
-  tx.sign([mint]);
-  return { tx, hash: msgHash(tx) };
+  const m = mint.publicKey.toBase58(), charities = split.filter((r) => r.kind === 'charity').length;
+  const lockUnits = 160_000 + 15_000 * split.length + 40_000 * charities; // sweep + update_fee_shares (+ its distribute), per charity its open
+  const config = await createSharingConfigIx(sol.conn, { mint: m, creator: l });
+  const lock = await splits.lockIxs({ mint: m, launcher, recipients: split, quote: quote ? { mint: quote.mint, tokenProgram: quote.tokenProgram } : null, configExists: true });
+  // 1. everything in the launch itself
+  const one_ = await smallest([...budget(units + 60_000 + lockUnits), create, ...buyIxs, config, ...lock], { pairTable });
+  if (one_) { one_.sign([mint]); return { tx: one_, hash: msgHash(one_), lockTx: null }; }
+  // 2. sharing switched on in the launch, the lock second; 3. both second
+  for (const configFirst of [true, false]) {
+    const first = await smallest([...budget(units + (configFirst ? 60_000 : 0)), create, ...buyIxs, ...(configFirst ? [config] : [])], { pairTable });
+    if (!first) continue;
+    const second = await smallest([...budget(lockUnits + (configFirst ? 0 : 60_000)), ...(configFirst ? [] : [config]), ...lock]);
+    if (!second) throw new ApiError(charities ? 'This split does not fit in a transaction: use fewer charities.' : 'This split does not fit in a transaction: use fewer recipients.', 400);
+    first.sign([mint]);
+    return { tx: first, hash: msgHash(first), lockTx: second, lockHash: msgHash(second) };
+  }
+  throw new ApiError('This launch does not fit in one transaction. Try a shorter name.', 400);
 }
 
 /** The submitted transaction must be THE prepared one: same message bytes, paid by the launcher, signed by both. */
@@ -286,10 +321,18 @@ async function prepareFor(launcher, body) {
     if (h) throw new ApiError(h.preparing ? `The ticker ${form.symbol} is being launched by another wallet right now. Pick another one, or try again in ${leftText(h.left)}.` : `The ticker ${form.symbol} was launched here recently. Pick another one, or try again in ${leftText(h.left)}.`, 409);
   };
   tickerFree();
+  // a split's recipients are checked (GitHub usernames looked up, charities found in the directory) before anything is pinned
+  const pairKey = quote ? quote.mint : 'sol';
+  let recipients = null;
+  if (form.rewards === 'split') {
+    if (officialPending(launcher)) throw new ApiError(`$${OFFICIAL_COIN.symbol} keeps its creator fee for its wallet. Nothing was prepared.`, 409);
+    recipients = await splits.resolveRecipients(form.split, { pair: pairKey });
+  }
   const image = readImage(body);
   const balance = BigInt(await sol.conn.getBalance(new PublicKey(launcher)));
   // a paired dev buy also opens a wrapped-SOL account for the swap (closed in the same transaction, rent back)
-  const needed = DEPLOY_COST_LAMPORTS + form.devBuyLamports + (quote && form.devBuyLamports ? 4_000_000n : 0n);
+  // a split also pays the rent of pump.fun's sharing config and of each charity's account
+  const needed = DEPLOY_COST_LAMPORTS + form.devBuyLamports + (quote && form.devBuyLamports ? 4_000_000n : 0n) + (recipients ? 10_000_000n : 0n);
   if (balance < needed) throw new ApiError(`This wallet holds ${(Number(balance) / 1e9).toFixed(4)} SOL; this launch needs about ${(Number(needed) / 1e9).toFixed(3)} SOL${form.devBuyLamports ? ' with the dev buy' : ''}`);
   const recent = one("SELECT COUNT(*) AS n FROM launches WHERE launcher = ? AND created_at > ? AND status <> 'failed'", launcher, now() - 86_400_000).n;
   if (recent >= LAUNCHES_PER_WALLET_DAY) throw new ApiError('This wallet has launched enough tokens for today', 429);
@@ -327,8 +370,9 @@ async function prepareFor(launcher, body) {
   // the message must fit one Edgenet transaction with room for the deployer's signature line
   const msg = form.message ? { symbol: form.symbol, mint: m, deployer: launcher, text: form.message } : null;
   if (msg && Buffer.byteLength(messageMemo(msg, '1'.repeat(88))) > edge.MAX_MEMO_BYTES) throw new ApiError('The message is too long for one Edgenet transaction (emoji and some characters take more room): shorten it.');
-  const holderRewards = form.rewards === 'deployer' ? false : holderRewardsFor(launcher, form);
-  const { tx, hash } = await buildLaunchTx({ mint, launcher, form, uri: meta.uri, holderRewards, quote });
+  const holderRewards = form.rewards === 'deployer' || recipients ? false : holderRewardsFor(launcher, form);
+  const split = recipients ? splits.withAddresses(m, recipients, pairKey) : null;
+  const { tx, hash, lockTx, lockHash } = await buildLaunchTx({ mint, launcher, form, uri: meta.uri, holderRewards, quote, split });
   // Simulated BEFORE the wallet is asked to sign: whatever pump.fun would refuse is refused here, with a reason.
   const sim = await sol.conn.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true }).catch(() => null);
   if (sim?.value?.err) {
@@ -343,12 +387,13 @@ async function prepareFor(launcher, body) {
   }
   // checked AGAIN with no await between the check and the insert (sqlite is synchronous)
   tickerFree();
-  run(`INSERT INTO launches (mint, launcher, name, symbol, description, image, metadata_uri, socials_json, holder_rewards, tx_hash, mint_secret, status, created_at, updated_at, dev_buy_lamports, pair_mint, pair_symbol, message, message_sign)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?, ?, ?, ?)`,
+  run(`INSERT INTO launches (mint, launcher, name, symbol, description, image, metadata_uri, socials_json, holder_rewards, tx_hash, mint_secret, status, created_at, updated_at, dev_buy_lamports, pair_mint, pair_symbol, message, message_sign, split_json, split_status, lock_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   m, launcher, form.name, form.symbol, form.description, shownImage, meta.uri, JSON.stringify(form.socials), holderRewards ? 1 : 0, hash, JSON.stringify([...mint.secretKey]), now(), now(), String(form.devBuyLamports), quote ? quote.mint : null, quote ? quote.symbol || null : null,
-  form.message || null, form.signMessage ? 1 : 0);
+  form.message || null, form.signMessage ? 1 : 0, split ? JSON.stringify(split) : null, split ? 'prepared' : null, lockHash || null);
   // with signMessage the wallet signs this exact statement (ed25519) before the launch is sent
-  return { mint: m, transaction: sol.b64(tx), costSol: Number(DEPLOY_COST_LAMPORTS) / 1e9, holderRewards, pair: quote ? quote.mint : null, messageStatement: form.signMessage ? messageStatement(msg) : null };
+  return { mint: m, transaction: sol.b64(tx), lockTransaction: lockTx ? sol.b64(lockTx) : null, split: split ? split.map(({ kind, id, bps, label }) => ({ kind, id, bps, label })) : null,
+    costSol: Number(DEPLOY_COST_LAMPORTS) / 1e9, holderRewards, pair: quote ? quote.mint : null, messageStatement: form.signMessage ? messageStatement(msg) : null };
 }
 
 /** Live: the coin exists on pump.fun. It takes the next place in the painting line (same statement, so no two share one). */
@@ -386,7 +431,7 @@ export function signedPrepare(row, tx) {
   return one('SELECT * FROM launches WHERE mint = ?', row.mint);
 }
 
-export async function submit({ mint, transaction, messageSig }) {
+export async function submit({ mint, transaction, lockTransaction, messageSig }) {
   let row = one('SELECT * FROM launches WHERE mint = ?', String(mint || ''));
   if (!row) throw new ApiError('Unknown launch', 404);
   if (row.status === 'live') return { mint, status: 'live', sig: row.sig };
@@ -404,6 +449,14 @@ export async function submit({ mint, transaction, messageSig }) {
   const off = getKv('official', null);
   if (row.launcher === OFFICIAL_WALLET && isOfficialCoin(row) && off && off.mint !== row.mint) throw new ApiError('The first token is already live. Prepare this launch again.', 409);
   checkLaunchTx(tx, row);
+  // a split whose lock is a second transaction: the wallet signed both, and the signed lock is kept BEFORE the launch is
+  // sent, so it can be sent the moment the launch lands (and again, until it lands or expires)
+  if (row.lock_hash && row.status === 'prepared') {
+    const lock = sol.parseTx(lockTransaction, 'The split');
+    if (msgHash(lock) !== row.lock_hash) throw new ApiError('Not the split this launch prepared. Nothing was sent.', 400);
+    if (lock.message.staticAccountKeys[0].toBase58() !== row.launcher || !lock.signatures[0] || lock.signatures[0].every((b) => b === 0)) throw new ApiError('The split is not signed by the launching wallet. Nothing was sent.', 400);
+    run('UPDATE launches SET lock_tx = ? WHERE mint = ?', sol.b64(lock), row.mint);
+  }
   if (row.status === 'prepared') { const h = tickerHold(row.symbol, row.launcher, { landedOnly: true }); if (h) throw new ApiError(`The ticker ${row.symbol} was launched here while you were signing. Pick another one. Nothing was sent.`, 409); }
   if (inFlight.has(mint)) throw new ApiError('This launch is already being sent.', 409);
   inFlight.add(mint);
@@ -441,6 +494,7 @@ export async function reconcile() {
     try { if (await onChain(r.mint)) { markLive(r, r.sig); n++; } } catch {}
   }
   run("UPDATE launches SET status = 'failed', updated_at = ? WHERE status = 'prepared' AND created_at < ?", now(), now() - 30 * 60_000);
+  await splits.reconcile().catch((e) => console.error('[split]', e.message));
   run('DELETE FROM launch_preps WHERE created_at < ?', now() - 3_600_000);
   await vanity.recycle().catch((e) => console.error('[vanity]', e.message));
   return n;

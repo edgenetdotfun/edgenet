@@ -56,7 +56,11 @@ CREATE INDEX IF NOT EXISTS launch_preps_mint ON launch_preps(mint);
 // message: the deployer's message for Edgenet; message_sign: they asked to sign it with their wallet;
 // message_sig: that ed25519 signature (base58), checked at submit; message_hidden: taken off edgenet.fun (stays on Edgenet)
 // paint_revives: how often a failed painting was put back in line
-for (const [col, def] of [['dev_buy_lamports', "TEXT NOT NULL DEFAULT '0'"], ['pair_mint', 'TEXT'], ['pair_symbol', 'TEXT'],
+// split_json: a creator fee SPLIT's recipients [{ kind, id, bps, address, label }] (null: holders or deployer);
+// split_status: prepared | pending (live, the lock not confirmed yet) | locked | unlocked (the lock expired unsent: the
+//   launcher signs it again from the token page) | failed; lock_hash / lock_tx: the separate lock transaction the wallet
+//   signed with the launch (when it did not fit in one), its signed copy kept until it lands; lock_sig: its signature
+for (const [col, def] of [['split_json', 'TEXT'], ['split_status', 'TEXT'], ['lock_hash', 'TEXT'], ['lock_tx', 'TEXT'], ['lock_sig', 'TEXT'], ['split_error', 'TEXT'], ['dev_buy_lamports', "TEXT NOT NULL DEFAULT '0'"], ['pair_mint', 'TEXT'], ['pair_symbol', 'TEXT'],
   ['message', 'TEXT'], ['message_sign', 'INTEGER NOT NULL DEFAULT 0'], ['message_sig', 'TEXT'], ['message_hidden', 'INTEGER NOT NULL DEFAULT 0'], ['paint_revives', 'INTEGER NOT NULL DEFAULT 0']]) {
   if (!db.prepare('PRAGMA table_info(launches)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE launches ADD COLUMN ${col} ${def}`);
 }
