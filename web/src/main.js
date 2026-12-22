@@ -60,21 +60,33 @@ function header() {
   const w = wallet.state();
   return `<header class="top">
     <a class="brand" href="/">${logoImg()}<span>${esc(BRAND.name)}</span></a>
-    <nav>${[['explore', 'Explore'], ['launch', 'Launch'], ['gallery', 'Gallery'], ['id', 'Quantum ID'], ['stats', 'Stats'], ['docs', 'Docs']].map(([p, t]) => `<a href="/${p}"${location.pathname.split('/')[1] === p ? ' class="on" aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
+    <nav id="nav">${[['explore', 'Explore'], ['launch', 'Launch'], ['gallery', 'Gallery'], ['id', 'Quantum ID'], ['stats', 'Stats'], ['docs', 'Docs']].map(([p, t]) => `<a href="/${p}"${location.pathname.split('/')[1] === p ? ' class="on" aria-current="page"' : ''}>${t}</a>`).join('')}<span class="nav-extra">${BRAND.x ? `<a href="${esc(BRAND.x)}" target="_blank" rel="noopener">X</a>` : ''}${BRAND.github ? `<a href="${esc(BRAND.github)}" target="_blank" rel="noopener">GitHub</a>` : ''}</span></nav>
     <div class="right">
       ${config?.official?.mint ? `<button class="ca" data-copy="${esc(config.official.mint)}"><b>CA</b> ${short(config.official.mint)}</button>` : ''}
       ${BRAND.x ? `<a class="icon" href="${esc(BRAND.x)}" target="_blank" rel="noopener" aria-label="X"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg></a>` : ''}
       ${BRAND.github ? `<a class="icon" href="${esc(BRAND.github)}" target="_blank" rel="noopener" aria-label="GitHub"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.37-3.87-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg></a>` : ''}
       ${w ? `<div class="wmenu-wrap"><button class="wallet on" id="wbtn" aria-haspopup="true" aria-expanded="false">${w.icon ? `<img src="${esc(w.icon)}" alt="">` : ''}${esc(short(w.address))}<svg class="caret" viewBox="0 0 12 12" width="10" height="10"><path d="M2 4.5 6 8.5 10 4.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button><div class="wmenu" id="wmenu" hidden></div></div>` : '<button class="wallet" id="wbtn">Connect wallet</button>'}
+      <button class="menu-btn" id="mbtn" aria-label="Menu" aria-controls="nav" aria-expanded="false"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     </div>
   </header>`;
 }
 function bindHeader() {
   $('#wbtn')?.addEventListener('click', async (e) => {
     e.stopPropagation();
+    $('header.top')?.classList.remove('open'); $('#mbtn')?.setAttribute('aria-expanded', 'false');
     if (wallet.state()) return toggleWalletMenu();
     try { await pickWallet(); } catch (err) { toast(err.message); }
   });
+  // phones and tablets: the page links fold into a menu under the header
+  const top = $('header.top'), mb = $('#mbtn');
+  if (!top || !mb) return;
+  const setOpen = (on) => { top.classList.toggle('open', on); mb.setAttribute('aria-expanded', String(on)); };
+  mb.addEventListener('click', (e) => { e.stopPropagation(); closeWalletMenu(); setOpen(!top.classList.contains('open')); });
+  $('#nav')?.addEventListener('click', (e) => { if (e.target.closest('a')) setOpen(false); });
+  const away = (e) => { if (!top.isConnected) return off(); if (!top.contains(e.target)) setOpen(false); };
+  const esc_ = (e) => { if (e.key === 'Escape') setOpen(false); };
+  const off = () => { document.removeEventListener('click', away); document.removeEventListener('keydown', esc_); };
+  document.addEventListener('click', away); document.addEventListener('keydown', esc_);
 }
 
 /* ───────────── wallet menu: address, creator rewards to claim, disconnect ───────────── */
