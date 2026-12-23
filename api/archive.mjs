@@ -113,8 +113,9 @@ export function dump(painter = null) {
     edgenet: { rpc: edge.RPC, genesis: knownGenesis(), earlierGeneses: getKv('edgeGenesisPrev', []) || [] },
     painter,
     checkpoints: anchors,
-    // logIndex: the transaction's entry in the transparency log (null for the log's own checkpoints)
-    transactions: all('SELECT a.tx, a.kind, a.ref, a.slot, l.idx logIndex, a.raw FROM edge_archive a LEFT JOIN edge_log l ON l.tx = a.tx ORDER BY a.slot, a.tx'),
+    // genesis: the Edgenet cluster it landed on (slots restart with each cluster); logIndex: its entry in the
+    // transparency log (null for the log's own checkpoints)
+    transactions: all('SELECT a.tx, a.kind, a.ref, a.slot, a.genesis, l.idx logIndex, a.raw FROM edge_archive a LEFT JOIN edge_log l ON l.tx = a.tx ORDER BY a.at, a.slot, a.tx'),
   });
   dumpCache = { at: now(), body };
   return body;
