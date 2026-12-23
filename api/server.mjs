@@ -203,6 +203,8 @@ const CSP = [
   "connect-src 'self' https://api.github.com https://edgenet.solana.com https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com",
   "font-src 'self' data:", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
 ].join('; ');
+// link preview fetchers (X, Telegram, Discord, Slack, WhatsApp, Facebook, LinkedIn, Reddit, iMessage, Bluesky, Mastodon)
+const PREVIEW_BOT = /Twitterbot|TelegramBot|Discordbot|Slackbot|WhatsApp|facebookexternalhit|LinkedInBot|redditbot|Applebot|Bluesky|Mastodon|Embedly|Iframely/i;
 const PAGE_HEADERS = { 'content-security-policy': CSP, 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' };
 function serveStatic(req, res, pathname) {
   if (!fs.existsSync(DIST)) { send(res, 503, 'The site is not built yet (npm run build).'); return; }
@@ -217,8 +219,8 @@ function serveStatic(req, res, pathname) {
   }
   const ext = path.extname(file);
   // a token page: its own share preview (X, Telegram and Discord read these tags; they do not run the page's script)
-  const coin = /^\/coin\/([1-9A-HJ-NP-Za-km-z]{32,44})\/?$/.exec(pathname);
-  const tags = coin && file.endsWith('index.html') ? og.pageTags(coin[1]) : null;
+  const coin = /^\/coin\/([1-9A-HJ-NP-Za-km-z]{32,44})\/?$/.exec(pathname), etx = /^\/tx\/([0-9A-Za-z]{32,100})\/?$/.exec(pathname);
+  const tags = !file.endsWith('index.html') ? null : coin ? og.pageTags(coin[1]) : etx ? og.txTags(etx[1]) : null;
   if (tags) {
     res.writeHead(200, { 'content-type': TYPES['.html'], 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...PAGE_HEADERS });
     res.end(og.withTags(fs.readFileSync(file, 'utf8'), tags));
@@ -241,11 +243,21 @@ const server = http.createServer(async (req, res) => {
       res.end(png);
       return;
     }
-    // an Edgenet transaction link (api/coins.mjs edgeTxUrl): the explorer, or for an earlier cluster the archive page
+    const txc = /^\/og\/tx\/([0-9A-Za-z]{32,100})\.png$/.exec(url.pathname);
+    if (txc) {
+      limit(ip, 'og', 600, 600_000);
+      const png = await og.txCard(txc[1]);
+      if (!png) { res.writeHead(302, { location: '/og.png', 'cache-control': 'no-store' }); res.end(); return; }
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' });
+      res.end(png);
+      return;
+    }
+    // an Edgenet transaction link (api/coins.mjs edgeTxUrl): the explorer, or for an earlier cluster the archive page.
+    // A link preview bot (it does not follow to the explorer's own preview) gets the page's tags and card instead.
     const etx = /^\/tx\/([0-9A-Za-z]{32,100})\/?$/.exec(url.pathname);
     if (etx && req.method === 'GET') {
       const l = archive.linkFor(etx[1]);
-      if (!l.archived) {
+      if (!l.archived && !(PREVIEW_BOT.test(req.headers['user-agent'] || '') && archive.tx(etx[1]))) {
         const to = url.searchParams.get('view') === 'block' && l.slot ? coins.explorerBlockUrl(l.slot) : coins.explorerTxUrl(etx[1]);
         res.writeHead(302, { location: to, 'cache-control': 'no-store' }); res.end(); return;
       }

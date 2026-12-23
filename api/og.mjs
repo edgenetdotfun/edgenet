@@ -3,6 +3,8 @@
 // /coin/<mint> is served with its own preview tags (pageTags) and the card is drawn here (GET /og/<mint>.png).
 import sharp from 'sharp';
 import { one } from './db.mjs';
+import * as archive from './archive.mjs';
+import { inspectV2 } from '../lib/edge.js';
 import { PALETTE, COLS, ROWS, TILE_ASPECT } from '../lib/paint.js';
 
 const W = 1200, H = 630;
@@ -20,11 +22,12 @@ async function fit(text, width, max, { family = SANS, weight = 400 } = {}) {
 
 const live = (mint) => one("SELECT mint, name, symbol, paint_status, paint_grid, paint_slot, pair_symbol, pair_mint, holder_rewards, split_json FROM launches WHERE mint = ? AND status = 'live'", mint);
 
-async function svg(r) {
+// a card: a painting grid on the left; a heading, a line under it and a few facts on the right
+async function svg({ grid, head, line, facts }) {
   // the painting: COLS × ROWS tiles of TILE_ASPECT (width : height), as the site and the block draw them
   const th = 19, tw = th * TILE_ASPECT, gap = 2.2;
   const gw = COLS * tw, gh = ROWS * th, gx = 72, gy = (H - gh) / 2;
-  const rows = String(r.paint_grid).split('\n');
+  const rows = String(grid).split('\n');
   let tiles = '';
   for (let y = 0; y < ROWS; y++) {
     const cells = Array.from(rows[y] || '');
@@ -34,14 +37,7 @@ async function svg(r) {
     }
   }
   const tx = gx + gw + 64, tw2 = W - tx - 64;
-  const sym = `$${r.symbol}`;
-  const symSize = await fit(sym, tw2, 104, { weight: 700 }), nameSize = await fit(r.name, tw2, 40);
-  const facts = [
-    `Painted in Edgenet block ${num(r.paint_slot)}`,
-    'Signed with ML-DSA-44, post quantum',
-    r.split_json ? `Creator fee split ${JSON.parse(r.split_json).length} ways` : r.holder_rewards ? 'Creator fee to holders' : null,
-    r.pair_mint ? `Trades against $${r.pair_symbol || 'pair'}` : null,
-  ].filter(Boolean);
+  const symSize = await fit(head, tw2, 104, { weight: 700 }), nameSize = await fit(line, tw2, 40);
   let y = 250;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
@@ -57,12 +53,14 @@ async function svg(r) {
   <g filter="url(#soft)" opacity=".35">${tiles}</g>
   <g>${tiles}</g>
   <text x="${tx}" y="128" font-family="${MONO}" font-size="22" letter-spacing="6" fill="url(#g)">EDGENET</text>
-  <text x="${tx}" y="${y}" font-family="${SANS}" font-weight="700" font-size="${symSize}" fill="url(#g)">${xml(sym)}</text>
-  <text x="${tx}" y="${(y += 22 + nameSize)}" font-family="${SANS}" font-size="${nameSize}" fill="#e9ebef">${xml(r.name)}</text>
-  ${facts.map((f, i) => `<text x="${tx}" y="${y + 74 + i * 38}" font-family="${MONO}" font-size="21" fill="#9aa1ad">${xml(f)}</text>`).join('')}
+  <text x="${tx}" y="${y}" font-family="${SANS}" font-weight="700" font-size="${symSize}" fill="url(#g)">${xml(head)}</text>
+  <text x="${tx}" y="${(y += 22 + nameSize)}" font-family="${SANS}" font-size="${nameSize}" fill="#e9ebef">${xml(line)}</text>
+  ${facts.filter(Boolean).map((f, i) => `<text x="${tx}" y="${y + 74 + i * 38}" font-family="${MONO}" font-size="21" fill="#9aa1ad">${xml(f)}</text>`).join('')}
   <text x="${tx}" y="${H - 72}" font-family="${SANS}" font-weight="600" font-size="34" fill="url(#g)">edgenet.fun</text>
 </svg>`;
 }
+
+const draw = async (c) => sharp(Buffer.from(await svg(c))).png({ compressionLevel: 9, palette: false }).toBuffer();
 
 // drawn once per painting (the card changes only when a token is painted); kept for the most recent 400 tokens
 const cache = new Map();
@@ -71,10 +69,79 @@ export async function card(mint) {
   if (!r || r.paint_status !== 'painted' || !r.paint_grid) return null;
   const key = `${mint}:${r.paint_slot}`;
   if (cache.has(key)) return cache.get(key);
-  const png = await sharp(Buffer.from(await svg(r))).png({ compressionLevel: 9, palette: false }).toBuffer();
+  const png = await draw({
+    grid: r.paint_grid, head: `$${r.symbol}`, line: r.name,
+    facts: [
+      `Painted in Edgenet block ${num(r.paint_slot)}`,
+      'Signed with ML-DSA-44, post quantum',
+      r.split_json ? `Creator fee split ${JSON.parse(r.split_json).length} ways` : r.holder_rewards ? 'Creator fee to holders' : null,
+      r.pair_mint ? `Trades against $${r.pair_symbol || 'pair'}` : null,
+    ],
+  });
   if (cache.size >= 400) cache.delete(cache.keys().next().value);
   cache.set(key, png);
   return png;
+}
+
+// An Edgenet transaction link (/tx/<sig>) posted anywhere shows what it holds: its token's painting, the kind of record,
+// its block and cluster, and its ML-DSA-44 signature, checked here from the archived bytes before the card says so.
+const KIND = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature', log: 'Log checkpoint' };
+const kindName = (k) => KIND[k] || 'Edgenet record';
+const shortSig = (s) => `${s.slice(0, 6)}…${s.slice(-6)}`;
+// a record that belongs to no token: a pixel check mark in place of a painting
+const CHECK = (() => {
+  const pts = [[0.22, 0.52], [0.42, 0.74], [0.8, 0.28]], d = (x, y, [ax, ay], [bx, by]) => {
+    const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)));
+    return Math.hypot(x - ax - t * (bx - ax), (y - ay - t * (by - ay)) * TILE_ASPECT);
+  };
+  const out = [];
+  for (let y = 0; y < ROWS; y++) {
+    let row = '';
+    for (let x = 0; x < COLS; x++) {
+      const u = (x + 0.5) / COLS, v = (y + 0.5) / ROWS;
+      row += Math.min(d(u, v, pts[0], pts[1]), d(u, v, pts[1], pts[2])) < 0.06 ? '🟩' : x === 0 || y === 0 || x === COLS - 1 || y === ROWS - 1 ? '🟪' : '⬛';
+    }
+    out.push(row);
+  }
+  return out.join('\n');
+})();
+function txInfo(sig) {
+  const a = archive.tx(sig);
+  if (!a) return null;
+  let v = null;
+  try { v = inspectV2(Uint8Array.from(Buffer.from(a.raw, 'base64'))); } catch { /* not a v2 transaction: no signature claim */ }
+  const coin = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a.ref || '') ? live(a.ref) : null;
+  return { a, ok: !!v?.ok, coin, painted: coin?.paint_status === 'painted' && coin.paint_grid ? coin : null, earlier: archive.linkFor(sig).archived };
+}
+const txCache = new Map();
+export async function txCard(sig) {
+  const t = txInfo(sig);
+  if (!t) return null;
+  const key = `${sig}:${t.earlier}:${t.painted?.paint_slot ?? ''}`;
+  if (txCache.has(key)) return txCache.get(key);
+  const png = await draw({
+    grid: t.painted ? t.painted.paint_grid : CHECK,
+    head: kindName(t.a.kind),
+    line: t.coin ? `$${t.coin.symbol} ${t.coin.name}` : t.a.kind === 'log' ? 'Transparency log' : 'Edgenet',
+    facts: [
+      t.a.slot ? `Edgenet block ${num(t.a.slot)}` : null,
+      t.ok ? 'ML-DSA-44 signature valid' : 'Signed with ML-DSA-44, post quantum',
+      t.earlier ? 'Earlier cluster, kept in the archive' : 'Current Edgenet cluster',
+      `Transaction ${shortSig(t.a.tx)}`,
+    ],
+  });
+  if (txCache.size >= 400) txCache.delete(txCache.keys().next().value);
+  txCache.set(key, png);
+  return png;
+}
+/** The preview tags of an Edgenet transaction link, or null (not a transaction this site wrote). */
+export function txTags(sig) {
+  const t = txInfo(sig);
+  if (!t) return null;
+  const what = kindName(t.a.kind);
+  const title = t.coin ? `${what} of $${t.coin.symbol} on Edgenet` : `${what} on Edgenet`;
+  const desc = `${what}${t.a.slot ? ` in Edgenet block ${num(t.a.slot)}` : ''}, signed with ML-DSA-44.${t.earlier ? ' Its cluster was reset; this is the archived copy, checked in your browser.' : ''}`;
+  return { title, desc, url: `https://edgenet.fun/tx/${t.a.tx}`, image: `https://edgenet.fun/og/tx/${t.a.tx}.png?v=${t.earlier ? 'a' : 'c'}` };
 }
 
 /** The preview tags of a token page, or null (not a live, painted token here: the site's own tags stay). */
