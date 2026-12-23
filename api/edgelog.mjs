@@ -153,6 +153,7 @@ function anchorSigner() {
   return anchorKey;
 }
 export const anchorAddress = () => anchorSigner()?.publicKey.toBase58() || null;
+export const anchorKeypair = () => anchorSigner();
 
 /** The anchor transaction's instructions: Memo v1 (~600 CU) and a small priority fee: ~5,100 lamports each, under 0.05
  *  SOL a year at one an hour. */

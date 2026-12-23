@@ -972,14 +972,14 @@ async function loadCoin(mint) {
       <article class="panel c-block">
         <h2>The block</h2>
         ${painted
-          ? `<p>Solana Edgenet block ${num(p.slot)}, rendered exactly as it appears in the explorer. ${p.alone ? 'Its only transaction is the artwork itself' : 'The artwork is one transaction in it'}, signed using a post-quantum ML-DSA-44 key.</p>
-             <div class="cta left">${ext(p.txUrl, 'Open on the explorer', 'btn')}${ext(p.blockUrl, 'View the block', 'btn ghost')}<button class="btn ghost" data-verify="paint" data-tx="${esc(p.tx)}">Verify it yourself</button></div>
+          ? `<p>${p.archived ? `Solana Edgenet block ${num(p.slot)}, on an earlier Edgenet cluster that has since been reset. Its signed transaction lives on in this site's archive.` : `Solana Edgenet block ${num(p.slot)}, rendered exactly as it appears in the explorer.`} ${p.alone ? 'Its only transaction is the artwork itself' : 'The artwork is one transaction in it'}, signed using a post-quantum ML-DSA-44 key.</p>
+             <div class="cta left">${p.archived ? ext(p.txUrl, 'Open the archived copy', 'btn') : `${ext(p.txUrl, 'Open on the explorer', 'btn')}${ext(p.blockUrl, 'View the block', 'btn ghost')}`}<button class="btn ghost" data-verify="paint" data-tx="${esc(p.tx)}">Verify it yourself</button></div>
              <div class="verify" id="v-paint" hidden></div>`
           : `<p>${p.status === 'sent' ? 'The painting is on its way to Edgenet. This page updates by itself.' : `#${p.seq} in the painting line${p.place ? `, ${p.place === 1 ? 'next up' : `${p.place - 1} ahead of it`}` : ''}. Tokens are painted oldest first; this page updates by itself.`}</p>`}
         <div class="stage">${painted ? '<div id="cg"></div>' : `<div class="waiting"><img src="${esc(c.image)}" alt=""><b>${paintLabel(p)}</b></div>`}</div>
         <div class="stage-cap"><span>block <b>${painted ? num(p.slot) : '…'}</b></span><span>${painted ? short(p.tx) : 'waiting'}</span></div>
         <div class="prows">
-          ${painted ? row('Block', ext(p.blockUrl, num(p.slot))) + row('Transaction', ext(p.txUrl, short(p.tx), 'mono')) + row('Signed with', 'ML-DSA-44 · post-quantum') + row('Signer', ext(config?.edge?.painterUrl, short(painter), 'mono')) + row('In the block', p.alone ? 'alone' : 'with others') + row('Painted', ago(p.paintedAt)) : row('Place in line', `#${p.seq}`)}
+          ${painted ? row('Block', ext(p.blockUrl, num(p.slot))) + row('Transaction', ext(p.txUrl, short(p.tx), 'mono')) + row('Edgenet', p.archived ? 'earlier cluster, archived' : 'current cluster') + row('Signed with', 'ML-DSA-44 · post-quantum') + row('Signer', ext(config?.edge?.painterUrl, short(painter), 'mono')) + row('In the block', p.alone ? 'alone' : 'with others') + row('Painted', ago(p.paintedAt)) : row('Place in line', `#${p.seq}`)}
         </div>
       </article>
       <div class="c-side">
@@ -1478,7 +1478,7 @@ async function loadGallery() {
   $('#gcards').innerHTML = g.blocks.length ? g.blocks.map((b, i) => `<a class="card painted gcard" href="/coin/${b.mint}">
       <div class="art" data-g="${i}">${gridHtml(b.grid, { cls: 'thumb' })}</div>
       <div class="meta"><div><b>${esc(b.name)}</b><span class="sym">$${esc(b.symbol)}</span></div><div class="cap"><b>${num(b.slot)}</b><span>block</span></div></div>
-      <div class="foot-row"><span class="pill painted">${BLOCK_ICON} #${num(b.seq)}${b.frames?.length > 1 ? ` · ${b.frames.length} frames` : ''}</span><small>${ago(b.paintedAt)}</small></div>
+      <div class="foot-row"><span><span class="pill painted">${BLOCK_ICON} #${num(b.seq)}${b.frames?.length > 1 ? ` · ${b.frames.length} frames` : ''}</span>${b.archived ? '<span class="pill archived" title="Painted on an earlier Edgenet cluster, since reset: kept in this site\'s archive">archived</span>' : ''}</span><small>${ago(b.paintedAt)}</small></div>
     </a>`).join('') : '<p class="muted empty">No blocks painted yet.</p>';
   g.blocks.forEach((b, i) => { if (b.frames?.length > 1) cleanup.push(playFrames($(`[data-g="${i}"]`), { frames: b.frames, delayMs: b.delayMs || 300, cls: 'thumb' })); });
 }

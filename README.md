@@ -283,6 +283,19 @@ hash of the one it landed on, and the earlier cluster's transactions exist nowhe
 node scripts/verify-archive.mjs archive/edgenet-archive.json --mainnet
 ```
 
+The file itself is anchored on Solana mainnet: one memo naming its SHA-256, size and contents, so a copy can be shown
+to be byte for byte the one published on that date.
+
+| Archive file (sha256) | Transactions | Solana mainnet anchor |
+| --- | --- | --- |
+| `0d486cef986ec5c96541560aec35bff1b29833ea958b10653dd59355a1290225` | 541 (both clusters) | `3nvtZiA4U15uxnY1Bp6mzRqRpssueuxzn5YnteT7cbGiDjW1y9ad4TicL8c4KUbnCLcv5czfjz47G9x3q5M3gZ94`, slot 485,082,526, 23 Dec 2026 |
+
+```
+node scripts/verify-archive.mjs archive/edgenet-archive.json --anchor <signature>
+```
+
+When the archive is refreshed, the new file gets its own anchor (`scripts/anchor-archive.mjs`), and the table grows.
+
 When Edgenet does not answer, the site pauses painting and records without using up their tries, resumes by itself
 when the same cluster (same genesis hash) is back, and stays paused if a different cluster appears. The browser's
 checks then fall back to the archived bytes, so every record still verifies.

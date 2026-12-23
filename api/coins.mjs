@@ -9,6 +9,7 @@ import * as sol from './sol.mjs';
 import { ApiError } from './errors.mjs';
 import { bondingCurveAddress, decodeBondingCurve, coinState, holderRewardsAddress, CURVE_TOKENS_FOR_SALE } from '../lib/pump.mjs';
 import { placeInLine } from './painter.mjs';
+import * as archive from './archive.mjs';
 import { RPC as EDGE_RPC } from '../lib/edge.js';
 
 const SUPPLY = 1_000_000_000;
@@ -86,6 +87,8 @@ const paintView = (r) => ({
   txUrl: r.paint_tx && r.paint_status === 'painted' ? edgeTxUrl(r.paint_tx) : null,
   slot: r.paint_slot,
   blockUrl: r.paint_slot ? edgeBlockUrl(r.paint_slot, r.paint_tx) : null,
+  // painted on an earlier Edgenet cluster (since reset): its block lives on in this site's archive only
+  archived: Boolean(r.paint_tx && r.paint_status === 'painted' && archive.linkFor(r.paint_tx).archived),
   alone: r.paint_alone == null ? null : Boolean(r.paint_alone),
   bytes: r.paint_bytes,
   paintedAt: r.painted_at,
@@ -163,7 +166,7 @@ export async function get(mint) {
 /** The Edgenet gallery: every painted block by height, with what this site has written to Edgenet in total. */
 export async function gallery() {
   const { totals, animation } = await import('./records.mjs');
-  const rows = all("SELECT * FROM launches WHERE status = 'live' AND paint_status = 'painted' ORDER BY paint_slot DESC LIMIT 1000");
+  const rows = all("SELECT * FROM launches WHERE status = 'live' AND paint_status = 'painted' ORDER BY painted_at DESC, paint_seq DESC LIMIT 1000");
   const t = totals(), soc = (await import('./social.mjs')).totals();
   // a community record carries two signatures: the member's key and the painter's (which pays the fee)
   Object.assign(t, { ids: soc.ids, community: soc.posts, transactions: t.transactions + soc.posts, signatureBytes: t.signatureBytes + soc.posts * 2 * 2420 });
@@ -172,7 +175,7 @@ export async function gallery() {
     blocks: rows.map((r) => {
       const a = animation(r.mint);
       return { mint: r.mint, symbol: r.symbol, name: r.name, seq: r.paint_seq, slot: r.paint_slot, bytes: r.paint_bytes, paintedAt: r.painted_at,
-        blockUrl: edgeBlockUrl(r.paint_slot), grid: r.paint_grid ? r.paint_grid.split('\n') : null,
+        blockUrl: edgeBlockUrl(r.paint_slot, r.paint_tx), archived: archive.linkFor(r.paint_tx).archived, grid: r.paint_grid ? r.paint_grid.split('\n') : null,
         frames: a ? [r.paint_grid.split('\n'), ...a.frames.filter((f) => f.tx).map((f) => f.grid)] : null, delayMs: a?.delayMs ?? null };
     }),
   };

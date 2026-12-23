@@ -51,3 +51,12 @@ test('another signer is caught', () => {
   a.painter = 'ApvQbQfRECN7M8R2mGXugSXh1hdJcSEt6aEX3urdffxU';
   assert.equal(check(tmp(a)).status, 1);
 });
+
+test('the archive anchor memo round-trips and is short', async () => {
+  const { archiveAnchorText, parseArchiveAnchor } = await import('../lib/log.js');
+  const a = { sha256: 'ab'.repeat(32), bytes: 3836864, transactions: 541, checkpoints: 94, geneses: ['wnK3YuJPu95kQmNkCsSNZVphQBANPDxqXVrwBQndFWk', 'AE5oKD8UMTERYvmqBFaUepp6YFXUHzaeZfsxm4swKqFC'] };
+  const t = archiveAnchorText(a);
+  assert.deepEqual(parseArchiveAnchor(t), a);
+  assert.ok(Buffer.byteLength(t) < 300);
+  assert.equal(parseArchiveAnchor(t.replace('sha256 ab', 'sha256 zz')), null);
+});
