@@ -20,6 +20,7 @@ import * as vanity from './vanity.mjs';
 import { ipKey } from './ip.mjs';
 import * as stats from './stats.mjs';
 import * as splits from './splits.mjs';
+import * as og from './og.mjs';
 import * as edge from '../lib/edge.js';
 import { imageToGrid, animationFrames, COLS, ROWS } from '../lib/paint.js';
 
@@ -195,6 +196,14 @@ function serveStatic(req, res, pathname) {
     file = path.join(DIST, 'index.html');
   }
   const ext = path.extname(file);
+  // a token page: its own share preview (X, Telegram and Discord read these tags; they do not run the page's script)
+  const coin = /^\/coin\/([1-9A-HJ-NP-Za-km-z]{32,44})\/?$/.exec(pathname);
+  const tags = coin && file.endsWith('index.html') ? og.pageTags(coin[1]) : null;
+  if (tags) {
+    res.writeHead(200, { 'content-type': TYPES['.html'], 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...PAGE_HEADERS });
+    res.end(og.withTags(fs.readFileSync(file, 'utf8'), tags));
+    return;
+  }
   res.writeHead(200, { 'content-type': TYPES[ext] || 'application/octet-stream', 'cache-control': isAsset ? 'public, max-age=31536000, immutable' : 'no-store', 'x-content-type-options': 'nosniff', ...(ext === '.html' ? PAGE_HEADERS : {}) });
   fs.createReadStream(file).pipe(res);
 }
@@ -203,6 +212,15 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const ip = ipKey((req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?');
   try {
+    const card = /^\/og\/([1-9A-HJ-NP-Za-km-z]{32,44})\.png$/.exec(url.pathname);
+    if (card) {
+      limit(ip, 'og', 600, 600_000);
+      const png = await og.card(card[1]);
+      if (!png) { res.writeHead(302, { location: '/og.png', 'cache-control': 'no-store' }); res.end(); return; }
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' });
+      res.end(png);
+      return;
+    }
     if (url.pathname.startsWith('/api/logos/')) { if (!images.serveLogo(res, url.pathname.slice('/api/logos/'.length))) send(res, 404, 'Not found'); return; }
     for (const r of routes) {
       const m = url.pathname.match(r.re);
