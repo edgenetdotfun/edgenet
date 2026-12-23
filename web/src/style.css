@@ -674,3 +674,6 @@ header.top.open .menu-btn { background: rgba(255, 255, 255, .08); }
   .srow .skind { grid-column: 1 / -1; }
 }
 .splitbox > small { color: var(--muted); font-size: 12px; }
+.splitrec { margin-top: 18px; }
+.pq .splitrec > h2 { margin: 0 0 10px; font-size: 20px; letter-spacing: -.01em; text-align: center; }
+.pq .splitrec > p { text-align: center; color: #a8adb7; font-size: 14.5px; line-height: 1.6; margin: 0 auto 18px; max-width: 64ch; }

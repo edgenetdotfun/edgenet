@@ -20,7 +20,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { LOGO_DIR } from './images.mjs';
 import { animationFrames, frameMemoText } from '../lib/paint.js';
-import { certText, holdersText, holdersRoot, sortHolders, sha256Hex, parseRecord, messageMemo } from '../lib/records.js';
+import { certText, holdersText, holdersRoot, sortHolders, sha256Hex, parseRecord, messageMemo, splitText } from '../lib/records.js';
+import { decodeSharingConfig, sharingConfigAddress } from '../lib/split.js';
 import { TOKEN_2022 } from '../lib/pump.mjs';
 import sharp from 'sharp';
 import { encode as rsEncode } from '../lib/rs.js';
@@ -30,7 +31,7 @@ db.exec(`
 CREATE TABLE IF NOT EXISTS edge_records (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   mint TEXT NOT NULL,
-  kind TEXT NOT NULL,            -- 'cert' | 'holders'
+  kind TEXT NOT NULL,            -- 'cert' | 'holders' | 'split' | …
   memo TEXT NOT NULL,
   data TEXT,                     -- holders: the list [[owner, amount], ...]
   status TEXT NOT NULL DEFAULT 'queued',  -- queued | sent | done | failed
@@ -98,6 +99,26 @@ async function enqueueCerts() {
     });
     run("INSERT INTO edge_records (mint, kind, memo, created_at) VALUES (?, 'cert', ?, ?)", r.mint, memo, now());
     log(`$${r.symbol}: certificate queued`);
+  }
+}
+
+/* ───────────── creator fee splits: recorded once pump.fun has locked them ───────────── */
+// Written from what the CHAIN holds (read at one slot), and only when it is exactly the split the launch asked for.
+export async function enqueueSplits() {
+  const rows = all(`SELECT l.* FROM launches l WHERE l.status = 'live' AND l.paint_status = 'painted' AND l.split_status = 'locked'
+    AND NOT EXISTS (SELECT 1 FROM edge_records r WHERE r.mint = l.mint AND r.kind = 'split' AND r.status != 'failed') ORDER BY l.paint_seq LIMIT 5`);
+  for (const r of rows) {
+    const config = sharingConfigAddress(r.mint);
+    const res = await sol.conn.getAccountInfoAndContext(new PublicKey(config), 'confirmed').catch(() => null);
+    const cfg = res?.value ? decodeSharingConfig(res.value.data) : null;
+    const want = JSON.parse(r.split_json);
+    const same = cfg?.locked && cfg.mint === r.mint && cfg.shareholders.length === want.length && cfg.shareholders.every((h, i) => h.address === want[i].address && h.bps === want[i].bps);
+    if (!same) { log(`$${r.symbol}: split not recorded, the chain does not hold it as launched`); continue; }
+    const memo = splitText({ symbol: r.symbol, name: r.name, mint: r.mint, config, pair: r.pair_mint || 'SOL', slot: res.context.slot,
+      recipients: want.map((x) => ({ bps: x.bps, kind: x.kind, id: x.id, address: x.address })) });
+    if (Buffer.byteLength(memo) > edge.MAX_MEMO_BYTES) { log(`$${r.symbol}: split record ${Buffer.byteLength(memo)} B is too large`); continue; }
+    run("INSERT INTO edge_records (mint, kind, memo, created_at) VALUES (?, 'split', ?, ?)", r.mint, memo, now());
+    log(`$${r.symbol}: split queued (${want.length} recipients)`);
   }
 }
 
@@ -266,7 +287,7 @@ export async function tick(signer, ensureFunds) {
   // certificates before holder backups
   // animation frames first (they belong to the painting just made), then certificates, then holder backups
   // checkpoints of the transparency log next, then holder backups, then logo shards and their manifests
-  const rec = one("SELECT * FROM edge_records WHERE status = 'queued' ORDER BY CASE kind WHEN 'frame' THEN 0 WHEN 'message' THEN 1 WHEN 'cert' THEN 2 WHEN 'log' THEN 3 WHEN 'holders' THEN 4 WHEN 'manifest' THEN 5 ELSE 6 END, id LIMIT 1");
+  const rec = one("SELECT * FROM edge_records WHERE status = 'queued' ORDER BY CASE kind WHEN 'frame' THEN 0 WHEN 'message' THEN 1 WHEN 'cert' THEN 2 WHEN 'split' THEN 2 WHEN 'log' THEN 3 WHEN 'holders' THEN 4 WHEN 'manifest' THEN 5 ELSE 6 END, id LIMIT 1");
   if (!rec) return 'idle';
   await ensureFunds(signer);
   run('UPDATE edge_records SET tries = tries + 1 WHERE id = ?', rec.id);
@@ -287,7 +308,7 @@ export function start() {
   const loop = async () => {
     if (busy) return;
     busy = true;
-    try { await enqueueFrames(); await enqueueMessages(); await enqueueCerts(); await enqueueHolders(); await enqueueLogos(); } catch (e) { log(e.message); } finally { busy = false; }
+    try { await enqueueFrames(); await enqueueMessages(); await enqueueCerts(); await enqueueSplits(); await enqueueHolders(); await enqueueLogos(); } catch (e) { log(e.message); } finally { busy = false; }
   };
   timer = setInterval(loop, num('RECORDS_POLL_MS', 15_000));
   setTimeout(loop, 10_000);
@@ -303,7 +324,8 @@ const recView = (r) => r && ({
 export function forToken(mint) {
   const cert = one("SELECT * FROM edge_records WHERE mint = ? AND kind = 'cert' AND status != 'failed' ORDER BY id DESC LIMIT 1", mint);
   const holders = all("SELECT id, mint, kind, memo, status, tx, slot, bytes, done_at, created_at FROM edge_records WHERE mint = ? AND kind = 'holders' AND status IN ('queued', 'sent', 'done') ORDER BY id DESC LIMIT 12", mint);
-  return { cert: recView(cert), holders: holders.map(recView), animation: animation(mint), logo: logoView(mint), message: messageView(mint) };
+  const split = one("SELECT * FROM edge_records WHERE mint = ? AND kind = 'split' AND status != 'failed' ORDER BY id DESC LIMIT 1", mint);
+  return { cert: recView(cert), split: recView(split), holders: holders.map(recView), animation: animation(mint), logo: logoView(mint), message: messageView(mint) };
 }
 /** The deployer's message: its text, whether their wallet signed it, and its Edgenet record. Hidden = off this site only. */
 export function messageView(mint) {

@@ -76,3 +76,45 @@ test('a payout of another token is refused', () => {
 test('fixtures are v0 transactions paid by the launcher', () => {
   for (const f of launches) assert.equal(parseTx(bytes(f.tx)).keys[0], f.payer, f.label);
 });
+
+/* ── the split as recorded on Edgenet (lib/records.js) and checked in the browser ── */
+import anchor from '@coral-xyz/anchor';
+import { splitText, parseSplit } from '../lib/records.js';
+import { feesIdl } from '../lib/pump.mjs';
+
+const recorded = (f) => ({ symbol: f.symbol, name: f.name, mint: f.mint, config: S.sharingConfigAddress(f.mint), pair: f.split.pair === 'sol' ? 'SOL' : f.split.pair, slot: 123,
+  recipients: f.split.holders.map((h) => ({ ...h, kind: 'wallet', id: h.address })) });
+
+test('a split record reads back as written', () => {
+  const mint = addr(), w = addr();
+  const rs = [{ kind: 'wallet', id: w, bps: 4000 }, { kind: 'github', id: '583231', bps: 2500 }, { kind: 'charity', id: '0xdc5048cf6f801b9b9a3d2d671f1869386bd455ec1fd4f2fb181c26985ec4ad46', bps: 3500 }]
+    .map((r) => ({ ...r, address: S.recipientAddress(mint, r) }));
+  const text = splitText({ symbol: 'Q', name: 'Q', mint, config: S.sharingConfigAddress(mint), pair: 'SOL', slot: 9, recipients: rs });
+  const back = parseSplit(text);
+  assert.deepEqual(back.recipients, rs.map(({ kind, id, bps, address }) => ({ bps, kind, id, address })));
+  assert.equal(back.mint, mint);
+  assert.deepEqual(S.splitRecordChecks(mint, back.recipients), { derive: true, total: true });
+  // another address for the GitHub account, or another share: refused
+  const moved = back.recipients.map((r, i) => (i === 1 ? { ...r, address: addr() } : r));
+  assert.equal(S.splitRecordChecks(mint, moved).derive, false);
+  assert.equal(S.splitRecordChecks(mint, back.recipients.map((r, i) => (i === 0 ? { ...r, bps: 3999 } : r))).total, false);
+  // the same charity names another account for another token
+  assert.equal(S.splitRecordChecks(addr(), back.recipients).derive, false);
+  assert.equal(parseSplit(text.replace('EDGENET SPLIT v1', 'EDGENET SPLIT v2')), null);
+  assert.equal(parseSplit(`${text}\nrecipient: 1.00% wallet`), null);
+  for (const f of launches) assert.ok(Buffer.byteLength(splitText(recorded(f))) < 4340, f.label);
+});
+
+test("the browser's reading of pump.fun's sharing config matches Anchor's", async () => {
+  const coder = new anchor.BorshAccountsCoder(feesIdl);
+  const mint = Keypair.generate().publicKey, admin = Keypair.generate().publicKey;
+  const shareholders = Array.from({ length: 10 }, (_, i) => ({ address: Keypair.generate().publicKey, shareBps: i < 9 ? 1000 : 1000 }));
+  for (const adminRevoked of [true, false]) {
+    const data = await coder.encode('SharingConfig', { bump: 254, version: 1, status: { Active: {} }, mint, admin, admin_revoked: adminRevoked, shareholders: shareholders.map((h) => ({ address: h.address, share_bps: h.shareBps })) });
+    const d = S.decodeSharingConfig(data);
+    assert.equal(d.mint, mint.toBase58());
+    assert.equal(d.locked, adminRevoked);
+    assert.deepEqual(d.shareholders, shareholders.map((h) => ({ address: h.address.toBase58(), bps: h.shareBps })));
+  }
+  assert.equal(S.decodeSharingConfig(new Uint8Array(100)), null);
+});

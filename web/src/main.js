@@ -5,7 +5,7 @@ import { verifyTx } from './pq.js';
 import * as qid from './qid.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import bs58 from 'bs58';
-import { holdersRoot, sha256Hex, parseRecord, parseMessage, MESSAGE_MAX_CHARS } from '../../lib/records.js';
+import { holdersRoot, sha256Hex, parseRecord, parseMessage, parseSplit, MESSAGE_MAX_CHARS } from '../../lib/records.js';
 import { leafHash, mth, verifyInclusion, verifyConsistency, toHex, fromHex, parseShard, parseAnchor } from '../../lib/log.js';
 import { decode as rsDecode } from '../../lib/rs.js';
 import { checkTx, checkSplit } from '../../lib/txcheck.js';
@@ -1054,9 +1054,30 @@ function pqHtml(c, rec) {
       <article class="panel"><h2>Certificate</h2><p>The launch's facts, written to Edgenet once and signed by the same post-quantum key as the artwork.</p>${certBody}</article>
       <article class="panel"><h2>Holder backup</h2><p>A fingerprint of every holder and balance at one moment, written to Edgenet each hour the holders change and when the token graduates.</p>${holdBody}</article>
     </div>
+    ${splitRecordPanel(c, rec.split)}
     ${logoPanel(c, rec.logo)}
     ${a ? `<p class="small muted center">Animated logo: ${a.recorded} of ${a.total} frames recorded in Edgenet blocks${a.frames.filter((f) => f.tx).map((f) => ` · ${ext(`https://explorer.solana.com/tx/${f.tx}?cluster=edgenet`, `frame ${f.i}`)}`).join('')}.</p>` : ''}
     <p class="small muted center">Edgenet is Solana's post-quantum test cluster. These records are public proof, readable by anyone; the token itself trades on Solana mainnet.</p>`;
+}
+// a creator fee split, recorded on Edgenet once pump.fun locked it
+function splitRecordPanel(c, r) {
+  if (!c.split || c.split.status !== 'locked') return '';
+  const sp = r?.status === 'done' ? parseSplit(r.memo) : null;
+  const named = (x) => (x.kind === 'wallet' ? `<span class="mono">${esc(short(x.address))}</span>` : x.kind === 'github' ? `GitHub ${esc(c.split.recipients.find((y) => y.address === x.address)?.label || `#${x.id}`)}` : esc(c.split.recipients.find((y) => y.address === x.address)?.label || 'Charity'));
+  return `<article class="panel splitrec"><h2>Fee split</h2>
+    <p>Who earns this token's creator fee, written to Edgenet once pump.fun locked it and signed by the same post-quantum key as the artwork.</p>
+    ${sp ? `<div class="prows">${sp.recipients.map((x) => row(named(x), `${(x.bps / 100).toFixed(2).replace(/\.00$/, '')}%`)).join('')}${row('Locked at Solana slot', num(sp['locked at solana slot']))}${row('Recorded', ext(r.txUrl, `block ${num(r.slot)}`))}</div>
+      <div class="cta left"><button class="btn ghost" data-verify="split" data-tx="${esc(r.tx)}">Verify it yourself</button></div><div class="verify" id="v-split" hidden></div>`
+    : `<p class="muted">${r ? 'Being recorded on Edgenet…' : 'Recorded on Edgenet shortly after the painting.'}</p>`}
+  </article>`;
+}
+// pump.fun's lock as Solana holds it NOW, read in this browser from public mainnet RPCs (not from this site)
+async function sharingConfigOnSolana(address) {
+  for (const url of MAINNET_RPCS) {
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAccountInfo', params: [address, { encoding: 'base64', commitment: 'confirmed' }] }) }).then((x) => x.json()).catch(() => null);
+    if (r?.result) return r.result.value ? { owner: r.result.value.owner, cfg: SPL.decodeSharingConfig(b64Bytes(r.result.value.data[0])), slot: r.result.context.slot } : { owner: null, cfg: null, slot: r.result.context.slot };
+  }
+  throw new Error('No Solana RPC answered. Try again in a minute.');
 }
 function messagePanel(c, m) {
   if (!m) return '';
@@ -1089,6 +1110,22 @@ function bindVerify(el, c, rec) {
         ];
         if (kind === 'paint') checks.push([v.text.split('\n').slice(1).join('\n') === c.paint.grid.join('\n') && v.text.includes(c.mint), 'The signed memo is exactly the picture shown, and names this token']);
         if (kind === 'cert') checks.push([v.text === rec.cert.memo, 'The signed memo is exactly the certificate shown']);
+        if (kind === 'split') {
+          const sp = parseSplit(v.text);
+          checks.push([Boolean(sp) && v.text === rec.split.memo && sp.mint === c.mint, 'The signed memo is exactly the split shown, and names this token']);
+        }
+        if (kind === 'split' && checks.at(-1)[0]) {
+          const sp = parseSplit(v.text);
+          const own = SPL.splitRecordChecks(c.mint, sp.recipients);
+          checks.push([own.derive, 'Every address derives from the wallet, GitHub account or charity it names (computed in your browser)']);
+          checks.push([own.total, 'The shares add up to 100%']);
+          const config = SPL.sharingConfigAddress(c.mint);
+          checks.push([sp['fee account'] === config, 'The fee account is pump.fun\'s own account for this token']);
+          const live = await sharingConfigOnSolana(config);
+          const cfg = live.cfg;
+          checks.push([live.owner === SPL.PFEE && cfg?.mint === c.mint && cfg.locked, `pump.fun's lock on Solana is in place (read at slot ${num(live.slot)} from a public Solana RPC, not from this site)`]);
+          checks.push([Boolean(cfg) && cfg.shareholders.length === sp.recipients.length && cfg.shareholders.every((h, i) => h.address === sp.recipients[i].address && h.bps === sp.recipients[i].bps), 'Solana pays exactly these recipients these shares']);
+        }
         if (kind === 'message') {
           const pm = parseMessage(v.text);
           checks.push([Boolean(pm) && pm.text === rec.message.text && v.text.includes(c.mint), 'The signed memo is exactly the message shown, and names this token']);
@@ -1263,7 +1300,7 @@ function logPage() {
   </main>`;
 }
 const edgeTxLink = (tx, text) => ext(`https://explorer.solana.com/tx/${tx}?cluster=edgenet`, text);
-const KIND_LABEL = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature' };
+const KIND_LABEL = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature' };
 async function allLeaves() {
   const out = [];
   for (;;) { const { leaves } = await api(`/api/log/leaves?from=${out.length}&limit=5000`); out.push(...leaves); if (leaves.length < 5000) return out; }
