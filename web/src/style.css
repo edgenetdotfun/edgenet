@@ -423,6 +423,7 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .verify ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
 .verify .ok { color: #1f9d55; }
 .verify .bad { color: #d52815; }
+.verify .info { color: var(--muted, #8a8f98); }
 .verify p { margin: 0; }
 .gallery .c-stats, .logpage .c-stats { margin: 18px 0 22px; }
 @media (max-width: 760px) { .pq-cols { grid-template-columns: 1fr; } }
@@ -677,3 +678,5 @@ header.top.open .menu-btn { background: rgba(255, 255, 255, .08); }
 .splitrec { margin-top: 18px; }
 .pq .splitrec > h2 { margin: 0 0 10px; font-size: 20px; letter-spacing: -.01em; text-align: center; }
 .pq .splitrec > p { text-align: center; color: #a8adb7; font-size: 14.5px; line-height: 1.6; margin: 0 auto 18px; max-width: 64ch; }
+.edge-off { max-width: 760px; margin: 0 auto 28px; padding: 14px 18px; border: 1px solid rgba(233,196,106,.35); background: rgba(233,196,106,.07); border-radius: 12px; color: #e9c46a; font-size: 14.5px; line-height: 1.55; text-align: center; }
+.c-stats > p.muted { grid-column: 1 / -1; margin: 0; padding: 18px 20px; line-height: 1.5; }

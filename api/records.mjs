@@ -9,6 +9,7 @@
  * Sent by the painter (painter.mjs) when no painting is waiting: paintings always go first. A send is called expired
  * only on a positive answer, exactly like a painting.
  */
+import * as archive from './archive.mjs';
 import { PublicKey } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { env, num } from './env.mjs';
@@ -297,6 +298,8 @@ export async function tick(signer, ensureFunds) {
     log(`${rec.kind} #${rec.id} sent (${r.bytes} B): ${r.id}`);
     return 'sent';
   } catch (e) {
+    // Edgenet did not answer, nothing was sent: the try is given back and the record waits (api/archive.mjs)
+    if (e.unsent) { run('UPDATE edge_records SET tries = tries - 1 WHERE id = ?', rec.id); archive.missed(); return 'wait'; }
     if (rec.tries + 1 >= MAX_TRIES) run("UPDATE edge_records SET status = 'failed', error = ? WHERE id = ?", e.message.slice(0, 200), rec.id);
     throw e;
   }

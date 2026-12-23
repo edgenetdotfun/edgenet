@@ -12,6 +12,7 @@
  *          ~5,100 lamports each. An unfunded key waits (said once an hour); the log itself never waits for it.
  * A mainnet anchor is called expired only on a positive answer (blockhash past its last valid height AND no status).
  */
+import * as archive from './archive.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ComputeBudgetProgram, Keypair, PublicKey, TransactionInstruction } from '@solana/web3.js';
@@ -221,10 +222,15 @@ export function proof(tx, n = null) {
   if (n != null && !(Number.isInteger(n) && n >= 1 && n <= size())) throw new ApiError(`size must be a whole number from 1 to ${size()}`, 400);
   const l = one('SELECT idx, leaf, kind FROM edge_log WHERE tx = ?', tx);
   if (!l) return { included: false };
-  const last = one("SELECT data, tx FROM edge_records WHERE kind = 'log' AND status = 'done' ORDER BY id DESC LIMIT 1");
-  const sz = n ?? (last ? JSON.parse(last.data).size : null);
+  // the newest checkpoint that covers this entry and is anchored on Solana mainnet (then the proof holds without
+  // Edgenet: its root is named on mainnet), else the newest one
+  const cps = all(`SELECT r.data, r.tx, a.sig, a.slot FROM edge_records r LEFT JOIN edge_anchors a ON a.record_id = r.id AND a.status = 'done'
+    WHERE r.kind = 'log' AND r.status = 'done' ORDER BY r.id DESC LIMIT 400`).map((c) => ({ ...c, size: JSON.parse(c.data).size }));
+  const last = cps.find((c) => c.size > l.idx && c.sig) || cps[0];
+  const sz = n ?? (last ? last.size : null);
   if (sz == null || l.idx >= sz) return { included: true, index: l.idx, leaf: l.leaf, pendingCheckpoint: true };
-  return { included: true, index: l.idx, leaf: l.leaf, size: sz, root: rootAt(sz), checkpointTx: n == null ? last.tx : null, proof: inclusionProof(loadLeaves(), l.idx, sz).map(toHex) };
+  return { included: true, index: l.idx, leaf: l.leaf, size: sz, root: rootAt(sz), checkpointTx: n == null ? last.tx : null,
+    mainnetAnchor: n == null && last.sig ? { sig: last.sig, slot: last.slot } : null, proof: inclusionProof(loadLeaves(), l.idx, sz).map(toHex) };
 }
 export function consistency(m, n) {
   if (!(Number.isInteger(m) && Number.isInteger(n) && m >= 1 && n >= m && n <= size())) throw new Error(`from and to must be whole numbers, 1 ≤ from ≤ to ≤ ${size()}`);
@@ -237,7 +243,8 @@ export function start() {
   const loop = async () => {
     if (busy) return;
     busy = true;
-    try { await append(); await enqueueCheckpoint(); await anchorTick(); await backfillRaw(); } catch (e) { log(e.message); } finally { busy = false; }
+    // the mainnet anchors of checkpoints already on Edgenet go on; nothing is read from or written to a missing Edgenet
+    try { if (archive.online()) { await append(); await enqueueCheckpoint(); } await anchorTick(); if (archive.online()) await backfillRaw(); } catch (e) { log(e.message); } finally { busy = false; }
   };
   setInterval(loop, num('LOG_POLL_MS', 20_000));
   setTimeout(loop, 15_000);

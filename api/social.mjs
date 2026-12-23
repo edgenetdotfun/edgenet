@@ -11,6 +11,7 @@
  * Flow: prepare (the server builds the message; nothing is signed) → the browser checks the memo and signs with its key →
  * submit (the server checks that signature, adds the painter's, sends). A send is settled only on a positive chain answer.
  */
+import * as archive from './archive.mjs';
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -155,6 +156,7 @@ export async function prepare(body) {
     }
   }
   if (new TextEncoder().encode(memo).length > edge.MAX_COSIGNED_MEMO_BYTES) throw new ApiError('Too long to fit one Edgenet transaction: shorten it', 400);
+  if (!archive.online()) throw new ApiError('Edgenet, the post-quantum test cluster, is offline right now. Nothing was sent.', 503);
   const s = painter();
   const { value } = await edge.rpc('getLatestBlockhash', [{ commitment: 'confirmed' }]);
   const msg = edge.buildMemoMessage({ payer: s.address, cosigners: [bs58.decode(address)], blockhash: value.blockhash, memo });
@@ -209,7 +211,7 @@ async function settleOne(p) {
 }
 let busy = false, timer = null;
 async function loop() {
-  if (busy) return;
+  if (busy || !archive.online()) return;
   busy = true;
   try {
     run("DELETE FROM pq_posts WHERE status = 'prepared' AND created_at < ?", now() - 10 * 60_000);

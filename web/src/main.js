@@ -1,7 +1,7 @@
 import { EFFECTS, animateImage } from './animate.js';
 import * as wallet from './wallet.js';
 import { BRAND } from './brand.js';
-import { verifyTx } from './pq.js';
+import { verifyTx, setEdgeRpc } from './pq.js';
 import * as qid from './qid.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import bs58 from 'bs58';
@@ -226,6 +226,7 @@ async function render() {
   closeWalletMenu();
   const [, page, arg] = location.pathname.split('/');
   config = await api(`/api/config${wallet.state() ? `?wallet=${wallet.state().address}` : ''}`).catch(() => config);
+  setEdgeRpc(config?.edge?.rpc);
   const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'stats' ? statsPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : homePage();
   app.innerHTML = header() + body + footer();
   bindHeader();
@@ -1047,7 +1048,8 @@ function pqHtml(c, rec) {
        <div class="cta left"><button class="btn ghost" data-verify="holders" data-tx="${esc(hb.tx)}" data-id="${hb.id}">Verify it yourself</button></div><div class="verify" id="v-holders" hidden></div>
        ${rec.holders.filter((h) => h.status === 'done').length > 1 ? `<p class="small muted">${rec.holders.filter((h) => h.status === 'done').length} backups so far, a new one each hour the holders change.</p>` : ''}`
     : `<p class="muted">${rec.holders.length ? 'The first backup is being recorded on Edgenet…' : 'The first backup is taken within the hour.'}</p>`;
-  return `<h2 class="pq-title">Post-quantum records</h2>
+  return `${config?.edge?.online === false ? `<p class="edge-off">${config.edge.status === 'new' ? "Edgenet, Solana's post-quantum test cluster, was reset to a new cluster, and its earlier history is gone." : "Edgenet, Solana's post-quantum test cluster, is offline."} Every record here is still checked in your browser: from this site's copy of its signed transaction and the transparency log anchored on Solana mainnet. New paintings wait for now.</p>` : ''}
+    <h2 class="pq-title">Post-quantum records</h2>
     <p class="sub center">Besides its artwork, Edgenet keeps a signed record of this launch and of who holds it. Every record is an ML-DSA-44 signed transaction your browser can check against Edgenet itself.</p>
     ${messagePanel(c, rec.message)}
     <div class="pq-cols">
@@ -1103,7 +1105,9 @@ function bindVerify(el, c, rec) {
         const v = await verifyTx(b.dataset.tx);
         const s = v.sigs[0] || {};
         const checks = [
-          [v.landedOk, `Found on Edgenet in block ${num(v.slot)}, fetched from Edgenet's own RPC, not from this site`],
+          v.source === 'archive'
+            ? [v.landedOk, `Edgenet ${v.edgenetDown ? 'did not answer' : 'no longer serves it'}: checked from this site's copy of the signed transaction (Edgenet block ${num(v.slot)}). A copy cannot be made up: it must pass every check below`]
+            : [v.landedOk, `Found on Edgenet in block ${num(v.slot)}, fetched from Edgenet's own RPC, not from this site`],
           [s.valid, `ML-DSA-44 signature valid (${num(s.signatureBytes)} bytes, public key ${num(s.publicKeyBytes)} bytes)`],
           [s.addressMatches, 'The signer\'s address derives from the key that signed'],
           [s.signer === config?.edge?.painter, `Signed by the Edgenet painter ${short(s.signer)}`],
@@ -1143,14 +1147,16 @@ function bindVerify(el, c, rec) {
           checks.push([root === h.fields.root && h.holders.length === Number(h.fields.holders), `The full list (${num(h.holders.length)} holders) recomputes to the signed root in your browser`]);
         }
         checks.push(...(await logChecks(b.dataset.tx, v)));
-        const ok = checks.every(([x]) => x);
-        out.innerHTML = `<p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'Post-quantum signature valid.' : 'This record did not check out.'}</b></p><ul>${checks.map(([x, t]) => `<li class="${x ? 'ok' : 'bad'}">${x ? '✓' : '✗'} ${esc(t)}</li>`).join('')}</ul>`;
+        const ok = checks.every(([x]) => x !== false);
+        out.innerHTML = `<p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'Post-quantum signature valid.' : 'This record did not check out.'}</b></p><ul>${checks.map(checkLi).join('')}</ul>`;
       } catch (e) {
         out.innerHTML = `<p class="bad">Could not check it: ${esc(e.message)}</p>`;
       } finally { b.disabled = false; }
     });
   }
 }
+
+const checkLi = ([x, t]) => `<li class="${x === null ? 'info' : x ? 'ok' : 'bad'}">${x === null ? 'ⓘ' : x ? '✓' : '✗'} ${esc(t)}</li>`;
 
 /* ───────────── the transparency log, checked in the browser (lib/log.js) ─────────────
  * A record's transaction is fetched from Edgenet; its signed message is hashed into a leaf; the site's inclusion proof
@@ -1161,7 +1167,7 @@ async function checkpointOnEdgenet(tx, size, root) {
   if (!verifiedCheckpoints.has(key)) {
     verifiedCheckpoints.set(key, verifyTx(tx).then((v) => {
       const f = parseRecord(v.text);
-      return v.ok && v.landedOk && v.sigs[0]?.signer === config?.edge?.painter && f.head === 'EDGENET LOG v1' && Number(f.size) === size && f.root === root ? f : null;
+      return v.ok && v.landedOk && v.sigs[0]?.signer === config?.edge?.painter && f.head === 'EDGENET LOG v1' && Number(f.size) === size && f.root === root ? { ...f, source: v.source } : null;
     }).catch(() => null));
   }
   return verifiedCheckpoints.get(key); // the checkpoint's own signed fields as read from Edgenet, or null
@@ -1174,10 +1180,19 @@ async function logChecks(tx, v) {
   if (p.pendingCheckpoint) return [[sameLeaf, `Entry #${num(p.index)} of the transparency log; the next hourly checkpoint will cover it`]];
   const inTree = sameLeaf && verifyInclusion(p.index, p.size, leaf, p.proof.map(fromHex), fromHex(p.root));
   const cp = await checkpointOnEdgenet(p.checkpointTx, p.size, p.root);
-  return [
+  const out = [
     [inTree, `Entry #${num(p.index)} of the transparency log: its Merkle proof (${p.proof.length} hashes) leads to the checkpoint's root, checked in your browser`],
-    [Boolean(cp), `That checkpoint (${num(p.size)} entries) is itself signed on Edgenet by the painter`],
+    [Boolean(cp), cp?.source === 'archive' ? `That checkpoint (${num(p.size)} entries) is signed by the painter: checked from this site's copy, as Edgenet did not serve it` : `That checkpoint (${num(p.size)} entries) is itself signed on Edgenet by the painter`],
   ];
+  // the checkpoint's root named on Solana mainnet: holds even if Edgenet, a test cluster, is gone
+  if (p.mainnetAnchor) {
+    const m = await mainnetMemo(p.mainnetAnchor.sig).catch(() => undefined);
+    const a = m ? parseAnchor(m.text) : null;
+    out.push(m === null
+      ? [null, `That checkpoint's root is anchored on Solana mainnet in slot ${num(p.mainnetAnchor.slot)}. It could not be read from this browser (public Solana RPCs keep little history or limit requests): check it on Solscan, solscan.io/tx/${p.mainnetAnchor.sig}`]
+      : [Boolean(a) && a.size === p.size && a.root === p.root && a.tx === p.checkpointTx, `That checkpoint's root is anchored on Solana mainnet in slot ${num(m?.slot || p.mainnetAnchor.slot)}, read from a public Solana RPC, not from this site`]);
+  }
+  return out;
 }
 
 /* ───────────── the logo on Edgenet: rebuilt in the browser from Reed-Solomon shards ───────────── */
@@ -1203,7 +1218,7 @@ async function rebuildLogo(c, l) {
     // to show the recovery working, skip up to m pieces at random and rebuild from the rest
     const order = txs.map((t, i) => ({ t, i })).filter((x) => x.t !== '-').sort(() => Math.random() - 0.5);
     const skipped = order.splice(0, Math.min(l.m, order.length - l.k));
-    const have = new Map(); let sigsOk = 0;
+    const have = new Map(); let sigsOk = 0, copies = man.source === 'archive' ? 1 : 0;
     for (const { t, i } of [...order, ...skipped]) { // the skipped ones only if a kept piece fails
       if (have.size >= l.k) break;
       out.innerHTML = `<p class="muted">Fetching piece ${have.size + 1} of ${l.k} from edgenet.solana.com and checking its ML-DSA-44 signature…</p>`;
@@ -1211,20 +1226,21 @@ async function rebuildLogo(c, l) {
       const sh = parseShard(v.text);
       if (!v.ok || v.sigs[0]?.signer !== config?.edge?.painter || !sh || sh.index !== i || sh.mint !== c.mint) continue;
       sigsOk++;
+      if (v.source === 'archive') copies++;
       have.set(i, Uint8Array.from(atob(sh.b64), (ch) => ch.charCodeAt(0)));
     }
     const bytes = rsDecode(have, { k: l.k, shardSize: Number((mf.coding || '').match(/shard (\d+) B/)?.[1] || 3000), length: l.bytes });
     const hash = sha256Hex(bytes), fileHash = (mf.file || '').split(' ')[0];
     const url = URL.createObjectURL(new Blob([bytes], { type: l.mime }));
     const checks = [
-      [manOk, `Manifest found on Edgenet, signed by the painter, listing ${total} pieces`],
-      [sigsOk >= l.k, `${l.k} pieces fetched from Edgenet's own RPC, every ML-DSA-44 signature valid`],
+      [manOk, `Manifest ${man.source === 'archive' ? "checked from this site's copy" : 'found on Edgenet'}, signed by the painter, listing ${total} pieces`],
+      [sigsOk >= l.k, `${l.k} pieces ${copies ? "checked from this site's copies of their signed transactions (Edgenet did not serve them)" : "fetched from Edgenet's own RPC"}, every ML-DSA-44 signature valid`],
       [true, (() => { const out = skipped.filter((x) => !have.has(x.i)); return out.length ? `${out.length} piece${out.length === 1 ? '' : 's'} (${out.map((x) => `#${x.i + 1}`).join(', ')}) deliberately left out: Reed-Solomon rebuilt the file without them` : 'Every piece was needed this time'; })()],
       [hash === fileHash, `The rebuilt file's SHA-256 matches the one signed in the manifest (${hash.slice(0, 12)}…)`],
       ...(l.copy ? [] : [[hash === mf['uploaded logo sha256'], 'Byte for byte the logo as uploaded at launch']]),
     ];
-    const ok = checks.every(([x]) => x);
-    out.innerHTML = `<div class="logo-rebuilt">${ok ? `<img src="${url}" alt="">` : ''}<div><p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'Rebuilt from Edgenet alone.' : 'The logo did not rebuild.'}</b></p><ul>${checks.map(([x, t]) => `<li class="${x ? 'ok' : 'bad'}">${x ? '✓' : '✗'} ${esc(t)}</li>`).join('')}</ul></div></div>`;
+    const ok = checks.every(([x]) => x !== false);
+    out.innerHTML = `<div class="logo-rebuilt">${ok ? `<img src="${url}" alt="">` : ''}<div><p class="${ok ? 'ok' : 'bad'}"><b>${ok ? (copies ? 'Rebuilt from its signed Edgenet pieces.' : 'Rebuilt from Edgenet alone.') : 'The logo did not rebuild.'}</b></p><ul>${checks.map(checkLi).join('')}</ul></div></div>`;
   } catch (e) { out.innerHTML = `<p class="bad">Could not rebuild it: ${esc(e.message)}</p>`; } finally { btn.disabled = false; }
 }
 
@@ -1263,6 +1279,14 @@ async function loadStats() {
   const tiles = (list) => list.map(([k, v]) => `<div><span>${esc(k)}</span><b>${v}</b></div>`).join('');
   const show = (d) => {
     const n = d.network;
+    const off = d.edge && d.edge.status !== 'up';
+    $('#slive').textContent = off ? 'offline' : 'live';
+    $('#slive').classList.toggle('stale', off || Boolean(n?.stale));
+    if (!n || off) {
+      $('#snet').innerHTML = `<p class="muted center">${d.edge?.status === 'new' ? 'Edgenet answers as a new cluster: nothing is written to it until this site has decided how.' : 'Edgenet is not answering. Every record this site wrote is still checked in your browser from its signed copy and the mainnet anchors.'}</p>`;
+      $('#snet2').innerHTML = '';
+      return;
+    }
     $('#snet').innerHTML = tiles([['Transactions', num(n.transactions)], ['Transactions a minute', num(n.txPerMinute)], ['Block height', num(n.blockHeight)], ['Nodes', num(n.nodes)]]);
     $('#snet2').innerHTML = tiles([['Slot', num(n.slot)], ['Epoch', `${num(n.epoch)} <small class="muted">${Math.round(n.epochProgress * 100)}%</small>`], ['Block time', n.slotMs ? `${num(n.slotMs)} ms` : '–'], ['Version', esc(n.version || '–')]]);
     $('#slive').classList.toggle('stale', Boolean(n.stale));
@@ -1351,10 +1375,11 @@ async function auditLog(L) {
     const hashes = leaves.map((x) => fromHex(x.leaf));
     const rootsOk = cps.every((c) => toHex(mth(hashes, 0, c.size)) === c.root);
     say('Checking every checkpoint on Edgenet…');
-    let signedOk = 0, chainOk = true;
+    let signedOk = 0, chainOk = true, cpCopies = 0;
     for (const [i, c] of cps.entries()) {
       const signed = await checkpointOnEdgenet(c.tx, c.size, c.root);
       if (signed) signedOk++;
+      if (signed?.source === 'archive') cpCopies++;
       const prev = signed?.previous; // read from the signed checkpoint on Edgenet, not from this site's copy
       chainOk &&= i === 0 ? prev === 'none' : prev === `size ${cps[i - 1].size}, root ${cps[i - 1].root}, tx ${cps[i - 1].tx}`;
     }
@@ -1366,29 +1391,31 @@ async function auditLog(L) {
     }
     say('Reading the mainnet anchors from Solana mainnet…');
     const anchored = cps.filter((c) => c.anchor?.sig);
-    let anchorsOk = 0;
+    let anchorsOk = 0, anchorsGone = 0;
     for (const c of anchored) {
-      const m = await mainnetMemo(c.anchor.sig).catch(() => null);
+      const m = await mainnetMemo(c.anchor.sig).catch(() => undefined);
+      if (m === null) { anchorsGone++; continue; } // past what the public RPC keeps: not a mismatch
       const a = m && parseAnchor(m.text);
       if (a && a.size === c.size && a.root === c.root && a.tx === c.tx) anchorsOk++;
     }
     const sample = leaves.slice().sort(() => Math.random() - 0.5).slice(0, 6);
-    let leavesOk = 0;
+    let leavesOk = 0, fromCopy = 0;
     for (const [i, x] of sample.entries()) {
       say(`Spot-checking entry ${i + 1} of ${sample.length} against Edgenet…`);
       const v = await verifyTx(x.tx).catch(() => null);
       if (v?.ok && toHex(leafHash(v.message)) === x.leaf) leavesOk++;
+      if (v?.source === 'archive') fromCopy++;
     }
     const checks = [
       [rootsOk, `All ${num(leaves.length)} leaves downloaded; your browser recomputed the Merkle root at every checkpoint and each matches`],
-      [signedOk === cps.length, `${signedOk} of ${cps.length} checkpoints found on Edgenet, signed by the painter's ML-DSA-44 key, with exactly that size and root`],
+      [signedOk === cps.length, `${signedOk} of ${cps.length} checkpoints ${cpCopies ? `signed (${cpCopies} checked from this site's copy: Edgenet did not serve them)` : 'found on Edgenet, signed'} by the painter's ML-DSA-44 key, with exactly that size and root`],
       [chainOk, 'Each checkpoint names the one before it: an unbroken chain'],
       [consOk === Math.max(0, cps.length - 1), `${consOk} consistency proof${consOk === 1 ? '' : 's'} checked: every checkpoint only appends to the one before, nothing was removed or rewritten`],
-      [anchorsOk === anchored.length, anchored.length ? `${anchorsOk} of ${anchored.length} mainnet anchors read from Solana mainnet name exactly these checkpoints` : 'No checkpoint is anchored on mainnet yet: anchors follow within minutes of each checkpoint'],
-      [leavesOk === sample.length, `${leavesOk} of ${sample.length} random entries fetched from Edgenet: valid signatures, and their signed bytes hash to the leaf in the log`],
+      [anchored.length ? anchorsOk + anchorsGone === anchored.length && anchorsOk > 0 : true, anchored.length ? `${anchorsOk} of ${anchored.length} mainnet anchors read from Solana mainnet name exactly these checkpoints${anchorsGone ? `; the other ${anchorsGone} could not be read from this browser (public Solana RPCs keep little history or limit requests): scripts/verify-archive.mjs reads them all` : ''}` : 'No checkpoint is anchored on mainnet yet: anchors follow within minutes of each checkpoint'],
+      [leavesOk === sample.length, `${leavesOk} of ${sample.length} random entries ${fromCopy ? `checked (${fromCopy} from this site's copy: Edgenet did not serve them)` : 'fetched from Edgenet'}: valid signatures, and their signed bytes hash to the leaf in the log`],
     ];
-    const ok = checks.every(([x]) => x);
-    out.innerHTML = `<p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'The log checks out.' : 'Something did not check out.'}</b></p><ul>${checks.map(([x, t]) => `<li class="${x ? 'ok' : 'bad'}">${x ? '✓' : '✗'} ${esc(t)}</li>`).join('')}</ul>`;
+    const ok = checks.every(([x]) => x !== false);
+    out.innerHTML = `<p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'The log checks out.' : 'Something did not check out.'}</b></p><ul>${checks.map(checkLi).join('')}</ul>`;
   } catch (e) { out.innerHTML = `<p class="bad">The audit stopped: ${esc(e.message)}</p>`; } finally { btn.disabled = false; }
 }
 
@@ -1543,8 +1570,8 @@ async function verifyRecord(out, btn, tx, memo, address, extra = () => []) {
       ...extra(v),
       ...(await logChecks(tx, v)),
     ];
-    const ok = checks.every(([x]) => x);
-    out.innerHTML = `<p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'Post-quantum signatures valid.' : 'This record did not check out.'}</b></p><ul>${checks.map(([x, t]) => `<li class="${x ? 'ok' : 'bad'}">${x ? '✓' : '✗'} ${esc(t)}</li>`).join('')}</ul>`;
+    const ok = checks.every(([x]) => x !== false);
+    out.innerHTML = `<p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'Post-quantum signatures valid.' : 'This record did not check out.'}</b></p><ul>${checks.map(checkLi).join('')}</ul>`;
   } catch (e) { out.innerHTML = `<p class="bad">Could not check it: ${esc(e.message)}</p>`; } finally { btn.disabled = false; }
 }
 

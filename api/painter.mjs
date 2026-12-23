@@ -5,6 +5,7 @@
  * A send is called expired ONLY on a positive answer (block height past its last valid height and no transaction):
  *    an RPC error or a "not found yet" never re-paints a coin that already landed.
  */
+import * as archive from './archive.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { env, num, ROOT } from './env.mjs';
@@ -107,7 +108,11 @@ async function paintNext() {
   const memo = memoText({ symbol: row.symbol, mint: row.mint, seq: row.paint_seq }, { rows });
   // the attempt is counted BEFORE the send: a crash mid-send never loops forever
   run('UPDATE launches SET paint_tries = paint_tries + 1, updated_at = ? WHERE mint = ?', now(), row.mint);
-  const r = await edge.sendMemo(s, memo);
+  let r;
+  try { r = await edge.sendMemo(s, memo); } catch (e) {
+    if (e.unsent) { run('UPDATE launches SET paint_tries = paint_tries - 1 WHERE mint = ?', row.mint); archive.missed(); return 'wait'; }
+    throw e;
+  }
   run("UPDATE launches SET paint_status = 'sent', paint_tx = ?, paint_bytes = ?, paint_last_valid = ?, updated_at = ? WHERE mint = ?", r.id, r.bytes, r.lastValidBlockHeight, now(), row.mint);
   console.log(`[paint] #${row.paint_seq} $${row.symbol} sent (${r.bytes} B): ${r.id}`);
   return 'sent';
@@ -128,6 +133,8 @@ export function start({ intervalMs = num('PAINT_INTERVAL_MS', 4000) } = {}) {
   console.log(`[paint] painter ${painter().addressB58} on ${edge.RPC}`);
   const loop = async () => {
     if (running) return;
+    // Edgenet down, or replaced by a new cluster (api/archive.mjs): wait, spending no tries
+    if (!archive.online()) return;
     running = true;
     try {
       revive();

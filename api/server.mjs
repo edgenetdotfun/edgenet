@@ -21,6 +21,7 @@ import { ipKey } from './ip.mjs';
 import * as stats from './stats.mjs';
 import * as splits from './splits.mjs';
 import * as og from './og.mjs';
+import * as archive from './archive.mjs';
 import * as edge from '../lib/edge.js';
 import { imageToGrid, animationFrames, COLS, ROWS } from '../lib/paint.js';
 
@@ -87,7 +88,7 @@ route('GET', '/api/config', async ({ query }) => ({
   deployCostSol: Number(launch.DEPLOY_COST_LAMPORTS) / 1e9,
   limits: { name: launch.NAME_MAX, symbol: launch.SYMBOL_MAX, description: launch.DESCRIPTION_MAX },
   grid: { cols: COLS, rows: ROWS },
-  edge: { rpc: edge.RPC, painter: painter.painter().addressB58, painterUrl: `${coins.EXPLORER}/address/${painter.painter().addressB58}?cluster=edgenet` },
+  edge: { rpc: edge.RPC, online: archive.online(), status: archive.status().status, painter: painter.painter().addressB58, painterUrl: `${coins.EXPLORER}/address/${painter.painter().addressB58}?cluster=edgenet` },
   stats: painter.stats(),
   vanity: { suffix: vanity.SUFFIX, ready: vanity.freshCount() > 0 },
   official: getKv('official', null),
@@ -115,7 +116,23 @@ route('GET', '/api/holders/:id', async ({ params }) => {
 });
 // the transparency log: checkpoints + anchors, its leaves, and proofs anyone can check in their browser (lib/log.js)
 route('GET', '/api/log', async ({ ip }) => { limit(ip, 'log', 300, 600_000); return { ...edgelog.summary(), painter: painter.painter().addressB58 }; });
-route('GET', '/api/stats', async ({ ip }) => { limit(ip, 'stats', 300, 600_000); return { network: await stats.network(), ours: stats.ours(), sizes: stats.SIZES }; });
+route('GET', '/api/stats', async ({ ip }) => { limit(ip, 'stats', 300, 600_000); // Edgenet down: this site's own numbers still, and no wait on an RPC that does not answer
+  const network = archive.online() ? await stats.network().catch(() => null) : null;
+  return { network, edge: archive.status(), ours: stats.ours(), sizes: stats.SIZES }; });
+// Edgenet's own state, and the archive of every signed Edgenet transaction (api/archive.mjs)
+route('GET', '/api/edgenet', async () => ({ ...archive.status(), ...archive.counts() }));
+route('GET', '/api/archive/tx/:sig', async ({ params, ip }) => {
+  limit(ip, 'archivetx', 1200, 600_000);
+  const t = archive.tx(params.sig);
+  if (!t) throw new ApiError('This site has no copy of that transaction.', 404);
+  return t;
+});
+route('GET', '/api/archive.json', async ({ res, ip }) => {
+  limit(ip, 'archivedump', 20, 600_000);
+  const body = archive.dump(painter.painter().addressB58);
+  res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': 'attachment; filename="edgenet-archive.json"', 'cache-control': 'public, max-age=300' });
+  res.end(body);
+});
 route('GET', '/api/log/archive', async ({ query, ip }) => { limit(ip, 'logarchive', 120, 600_000); return { transactions: edgelog.archivePage(Number(query.get('from') || 0), Number(query.get('limit') || 50)) }; });
 route('GET', '/api/log/leaves', async ({ query, ip }) => { limit(ip, 'logleaves', 300, 600_000); return { leaves: edgelog.leavesPage(Number(query.get('from') || 0), Number(query.get('limit') || 1000)) }; });
 route('GET', '/api/log/proof', async ({ query, ip }) => { limit(ip, 'logproof', 600, 600_000); const n = query.get('size'); return edgelog.proof(String(query.get('tx') || ''), n ? Number(n) : null); });
@@ -256,6 +273,7 @@ sweepLogos();
 vanity.startGrinder();
 official.start();
 pairs.start();
+archive.start();
 painter.start();
 records.start();
 edgelog.start();

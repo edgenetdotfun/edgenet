@@ -273,6 +273,18 @@ Edgenet is a prototype cluster, and its history may not be kept forever. The rec
   recompute the leaves from the archived transactions, rebuild the root at each checkpoint, and compare it with the
   anchor.
 
+`archive/edgenet-archive.json` in this repository is that copy: every Edgenet transaction the site sent (paintings,
+records, Quantum ID posts and the log's checkpoints), exactly as signed, with the checkpoints and their mainnet
+anchors. The live copy is at `GET /api/archive.json`. Check it without Edgenet and without this site:
+
+```
+node scripts/verify-archive.mjs archive/edgenet-archive.json --mainnet
+```
+
+When Edgenet does not answer, the site pauses painting and records without using up their tries, resumes by itself
+when the same cluster (same genesis hash) is back, and stays paused if a different cluster appears. The browser's
+checks then fall back to the archived bytes, so every record still verifies.
+
 ## Official token
 
 **$EDGE** · `5RLfuXNGArPGHwcCk1wsBWwdJ8cN6Wf97bRj2va7edge`
