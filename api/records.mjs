@@ -321,7 +321,7 @@ export function start() {
 
 const recView = (r) => r && ({
   id: r.id, kind: r.kind, status: r.status, tx: r.status === 'done' ? r.tx : null, slot: r.slot, bytes: r.bytes, at: r.done_at || r.created_at, memo: r.memo, fields: parseRecord(r.memo),
-  txUrl: r.tx && r.status === 'done' ? `https://explorer.solana.com/tx/${r.tx}?cluster=edgenet` : null,
+  txUrl: r.tx && r.status === 'done' ? `/tx/${r.tx}` : null,
 });
 /** For a token page: its certificate and its latest holder backups. */
 export function forToken(mint) {
@@ -335,7 +335,7 @@ export function messageView(mint) {
   const l = one('SELECT message, message_sign, message_sig, message_hidden FROM launches WHERE mint = ?', mint);
   if (!l?.message) return null;
   const rec = one("SELECT * FROM edge_records WHERE mint = ? AND kind = 'message' AND status != 'failed' ORDER BY id DESC LIMIT 1", mint);
-  if (l.message_hidden) return { hidden: true, tx: rec?.status === 'done' ? rec.tx : null, txUrl: rec?.status === 'done' ? `https://explorer.solana.com/tx/${rec.tx}?cluster=edgenet` : null };
+  if (l.message_hidden) return { hidden: true, tx: rec?.status === 'done' ? rec.tx : null, txUrl: rec?.status === 'done' ? `/tx/${rec.tx}` : null };
   return { text: l.message, signed: Boolean(l.message_sig), record: recView(rec) };
 }
 /** The recorded frames of an animated logo (frame 1 = the painting): grids + their Edgenet transactions. */

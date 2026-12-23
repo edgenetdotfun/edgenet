@@ -1,7 +1,7 @@
 import { EFFECTS, animateImage } from './animate.js';
 import * as wallet from './wallet.js';
 import { BRAND } from './brand.js';
-import { verifyTx, setEdgeRpc } from './pq.js';
+import { verifyTx, verifyTxBytes, setEdgeRpc } from './pq.js';
 import * as qid from './qid.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import bs58 from 'bs58';
@@ -227,7 +227,7 @@ async function render() {
   const [, page, arg] = location.pathname.split('/');
   config = await api(`/api/config${wallet.state() ? `?wallet=${wallet.state().address}` : ''}`).catch(() => config);
   setEdgeRpc(config?.edge?.rpc);
-  const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'stats' ? statsPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : homePage();
+  const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'stats' ? statsPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : page === 'tx' ? txPage() : homePage();
   app.innerHTML = header() + body + footer();
   bindHeader();
   window.scrollTo(0, 0);
@@ -239,7 +239,8 @@ async function render() {
   else if (page === 'log') loadLog();
   else if (page === 'stats') loadStats();
   else if (page === 'my-tokens') loadMyTokens();
-  else if (page !== 'docs' && page !== 'my-tokens') loadHome(); // the docs page is static: the home loader would write into elements it lacks
+  else if (page === 'tx') loadTx(arg);
+  else if (page !== 'docs' && page !== 'my-tokens' && page !== 'tx') loadHome(); // the docs page is static: the home loader would write into elements it lacks
 }
 
 const footer = () => `<footer class="light foot">
@@ -1058,7 +1059,7 @@ function pqHtml(c, rec) {
     </div>
     ${splitRecordPanel(c, rec.split)}
     ${logoPanel(c, rec.logo)}
-    ${a ? `<p class="small muted center">Animated logo: ${a.recorded} of ${a.total} frames recorded in Edgenet blocks${a.frames.filter((f) => f.tx).map((f) => ` · ${ext(`https://explorer.solana.com/tx/${f.tx}?cluster=edgenet`, `frame ${f.i}`)}`).join('')}.</p>` : ''}
+    ${a ? `<p class="small muted center">Animated logo: ${a.recorded} of ${a.total} frames recorded in Edgenet blocks${a.frames.filter((f) => f.tx).map((f) => ` · ${ext(`/tx/${f.tx}`, `frame ${f.i}`)}`).join('')}.</p>` : ''}
     <p class="small muted center">Edgenet is Solana's post-quantum test cluster. These records are public proof, readable by anyone; the token itself trades on Solana mainnet.</p>`;
 }
 // a creator fee split, recorded on Edgenet once pump.fun locked it
@@ -1309,6 +1310,42 @@ async function loadStats() {
   cleanup.push(() => clearInterval(t));
 }
 
+/* ───────────── a transaction of an earlier Edgenet cluster, from this site's archive ───────────── */
+function txPage() {
+  return `<main class="wrap logpage txpage">
+    <div class="pixels small" aria-hidden="true"></div>
+    <h1>Archived transaction.</h1>
+    <p class="sub center">It landed on an earlier Edgenet cluster, since reset, so the explorer no longer has it. This is the site's copy of the signed transaction, checked in your browser.</p>
+    <div class="panel"><div id="txd"><p class="muted">Loading…</p></div></div>
+    <div class="verify" id="txv"><p class="muted">Checking it in your browser…</p></div>
+  </main>`;
+}
+async function loadTx(sig) {
+  let a;
+  try { a = await api(`/api/archive/tx/${encodeURIComponent(sig)}`); } catch (e) { $('#txd').innerHTML = `<p class="muted">${esc(e.message)}</p>`; $('#txv').hidden = true; return; }
+  const raw = Uint8Array.from(atob(a.raw), (c) => c.charCodeAt(0));
+  let v;
+  try { v = verifyTxBytes(raw); } catch (e) { v = { ok: false, sigs: [], text: '', bytes: raw.length, error: e.message }; }
+  const isMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a.ref || '');
+  $('#txd').innerHTML = `<div class="prows">
+    ${row('Record', esc(KIND_LABEL[a.kind] || (a.kind === 'log' ? 'Log checkpoint' : a.kind)))}
+    ${a.ref ? row('For', isMint ? `<a href="/coin/${esc(a.ref)}" data-link>${esc(short(a.ref))}</a>` : `<span class="mono">${esc(short(a.ref))}</span>`) : ''}
+    ${row('Edgenet block', num(a.slot))}
+    ${row('Cluster', `<span class="mono" title="${esc(a.genesis || '')}">genesis ${esc(short(a.genesis || '–'))}</span>`)}
+    ${row('Transaction', `<span class="mono" title="${esc(a.tx)}">${esc(short(a.tx))}</span>`)}
+    ${row('Size', `${num(v.bytes)} bytes`)}
+    ${row('Signed bytes', `<a href="/api/archive/tx/${esc(a.tx)}" target="_blank" rel="noopener">download</a>`)}
+  </div>${v.text ? `<pre class="memo">${esc(v.text)}</pre>` : ''}`;
+  const checks = [
+    [v.ok, v.ok ? `ML-DSA-44 signature valid, checked from the bytes alone${v.sigs.length > 1 ? ` (${v.sigs.length} signatures)` : ''}` : `The signature does not verify${v.error ? `: ${v.error}` : ''}`],
+    [v.sigs.every((x) => x.addressMatches), "The signer's address derives from the key that signed"],
+    [v.sigs[0]?.signer === config?.edge?.painter, `Signed by the Edgenet painter ${short(config?.edge?.painter || '')}`],
+    ...(a.kind === 'log' ? [] : await logChecks(a.tx, v).catch(() => [])),
+  ];
+  const ok = checks.every(([x]) => x !== false);
+  $('#txv').innerHTML = `<p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'It checks out.' : 'This copy did not check out.'}</b></p><ul>${checks.map(checkLi).join('')}</ul>`;
+}
+
 function logPage() {
   return `<main class="wrap logpage">
     <div class="pixels small" aria-hidden="true"></div>
@@ -1323,7 +1360,7 @@ function logPage() {
     <div class="panel"><div class="ltable" id="lleaves"><p class="muted">Loading…</p></div></div>
   </main>`;
 }
-const edgeTxLink = (tx, text) => ext(`https://explorer.solana.com/tx/${tx}?cluster=edgenet`, text);
+const edgeTxLink = (tx, text) => ext(`/tx/${tx}`, text); // the explorer, or the archive for an earlier Edgenet
 const KIND_LABEL = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature' };
 async function allLeaves() {
   const out = [];
@@ -1487,7 +1524,7 @@ render();
 
 /* ───────────── Quantum ID ───────────── */
 const PAINTER = () => config?.edge?.painter;
-const edgeTx = (tx) => `https://explorer.solana.com/tx/${tx}?cluster=edgenet`;
+const edgeTx = (tx) => `/tx/${tx}`;
 function idPage() {
   return `<main class="wrap docs idpage">
     <div class="pixels small" aria-hidden="true"></div>

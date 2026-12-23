@@ -223,7 +223,7 @@ export function start() { timer = setInterval(loop, 5000); }
 
 /* ───────────── views ───────────── */
 const shown = "status IN ('sent', 'done') AND hidden = 0";
-const txUrl = (tx) => `https://explorer.solana.com/tx/${tx}?cluster=edgenet`;
+const txUrl = (tx) => `/tx/${tx}`; // api/server.mjs: the explorer, or the archive for an earlier Edgenet
 const postView = (p) => {
   const d = JSON.parse(p.data || '{}');
   return { id: p.id, kind: p.kind, wallet: p.wallet, address: p.address, text: d.text ?? null, holding: d.holding ? fmtAmount(d.holding) : null,

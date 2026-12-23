@@ -14,8 +14,12 @@ import { RPC as EDGE_RPC } from '../lib/edge.js';
 const SUPPLY = 1_000_000_000;
 export const EXPLORER = 'https://explorer.solana.com';
 const edgeCluster = () => (/edgenet\.solana\.com/.test(EDGE_RPC) ? 'cluster=edgenet' : `cluster=custom&customUrl=${encodeURIComponent(EDGE_RPC)}`);
-export const edgeTxUrl = (id) => `${EXPLORER}/tx/${id}?${edgeCluster()}`;
-export const edgeBlockUrl = (slot) => `${EXPLORER}/block/${slot}?${edgeCluster()}`;
+export const explorerTxUrl = (id) => `${EXPLORER}/tx/${id}?${edgeCluster()}`;
+export const explorerBlockUrl = (slot) => `${EXPLORER}/block/${slot}?${edgeCluster()}`;
+// links on the site go through /tx/<sig> (api/server.mjs): the explorer while the cluster that holds it runs, this site's archived
+// copy once Edgenet was reset (slots restart with each cluster, so an old block number would open a stranger's block)
+export const edgeTxUrl = (id) => `/tx/${id}`;
+export const edgeBlockUrl = (slot, id) => (id ? `/tx/${id}?view=block` : null);
 
 const capsShared = sol.shared(async () => {
   const rows = all("SELECT mint, pair_mint FROM launches WHERE status = 'live'");
@@ -81,7 +85,7 @@ const paintView = (r) => ({
   tx: r.paint_tx && r.paint_status === 'painted' ? r.paint_tx : null,
   txUrl: r.paint_tx && r.paint_status === 'painted' ? edgeTxUrl(r.paint_tx) : null,
   slot: r.paint_slot,
-  blockUrl: r.paint_slot ? edgeBlockUrl(r.paint_slot) : null,
+  blockUrl: r.paint_slot ? edgeBlockUrl(r.paint_slot, r.paint_tx) : null,
   alone: r.paint_alone == null ? null : Boolean(r.paint_alone),
   bytes: r.paint_bytes,
   paintedAt: r.painted_at,

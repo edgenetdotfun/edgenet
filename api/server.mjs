@@ -238,6 +238,15 @@ const server = http.createServer(async (req, res) => {
       res.end(png);
       return;
     }
+    // an Edgenet transaction link (api/coins.mjs edgeTxUrl): the explorer, or for an earlier cluster the archive page
+    const etx = /^\/tx\/([0-9A-Za-z]{32,100})\/?$/.exec(url.pathname);
+    if (etx && req.method === 'GET') {
+      const l = archive.linkFor(etx[1]);
+      if (!l.archived) {
+        const to = url.searchParams.get('view') === 'block' && l.slot ? coins.explorerBlockUrl(l.slot) : coins.explorerTxUrl(etx[1]);
+        res.writeHead(302, { location: to, 'cache-control': 'no-store' }); res.end(); return;
+      }
+    }
     if (url.pathname.startsWith('/api/logos/')) { if (!images.serveLogo(res, url.pathname.slice('/api/logos/'.length))) send(res, 404, 'Not found'); return; }
     for (const r of routes) {
       const m = url.pathname.match(r.re);

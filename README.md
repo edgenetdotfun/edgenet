@@ -275,7 +275,9 @@ Edgenet is a prototype cluster, and its history may not be kept forever. The rec
 
 `archive/edgenet-archive.json` in this repository is that copy: every Edgenet transaction the site sent (paintings,
 records, Quantum ID posts and the log's checkpoints), exactly as signed, with the checkpoints and their mainnet
-anchors. The live copy is at `GET /api/archive.json`. Check it without Edgenet and without this site:
+anchors. Edgenet was reset on 23 December 2026, so the archive spans two clusters: each transaction names the genesis
+hash of the one it landed on, and the earlier cluster's transactions exist nowhere else. The live copy is at
+`GET /api/archive.json`, and `/tx/<signature>` on the site shows an archived transaction checked in the browser. Check it without Edgenet and without this site:
 
 ```
 node scripts/verify-archive.mjs archive/edgenet-archive.json --mainnet

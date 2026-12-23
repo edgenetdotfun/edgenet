@@ -95,6 +95,13 @@ export const counts = () => ({
     + (SELECT COUNT(*) FROM pq_posts WHERE status = 'done' AND tx IS NOT NULL) n`).n,
 });
 
+/** Where a link to an Edgenet transaction goes: the explorer while its cluster runs, else this site's archived copy. */
+export function linkFor(sig) {
+  const r = one('SELECT genesis, slot FROM edge_archive WHERE tx = ?', String(sig || ''));
+  if (r && r.genesis && r.genesis !== knownGenesis()) return { archived: true };
+  return { archived: false, slot: r?.slot ?? null };
+}
+
 /** One archived transaction, for the browser to check itself when Edgenet does not answer. */
 export function tx(sig) {
   const r = one('SELECT tx, kind, ref, slot, raw, genesis FROM edge_archive WHERE tx = ?', String(sig || ''));
