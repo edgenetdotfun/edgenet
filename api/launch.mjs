@@ -27,7 +27,8 @@ export const DESCRIPTION_MAX = 1000;
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 /** What a launch costs the wallet, roughly: pump.fun's accounts' rent + fees. Checked before anything is pinned. */
 export const DEPLOY_COST_LAMPORTS = 25_000_000n;
-const LAUNCHES_PER_WALLET_DAY = num('LAUNCHES_PER_WALLET_DAY', 5);
+// launching is never capped: a wallet launches as many tokens as it pays for (0 = no daily limit; a positive number sets one)
+const LAUNCHES_PER_WALLET_DAY = num('LAUNCHES_PER_WALLET_DAY', 0);
 /** DEV BUYS: the launcher's first buy rides IN the create transaction (nobody can buy before it).
  *  create + buy is ~1,295 B at the longest name, over Solana's 1,232: a dev-buy launch uses Edgenet's OWN frozen lookup
  *  table (scripts/make-lut.mjs → kv launchLut). Never another project's table: one that is not frozen can be closed. */
@@ -334,8 +335,8 @@ async function prepareFor(launcher, body) {
   // a split also pays the rent of pump.fun's sharing config and of each charity's account
   const needed = DEPLOY_COST_LAMPORTS + form.devBuyLamports + (quote && form.devBuyLamports ? 4_000_000n : 0n) + (recipients ? 10_000_000n : 0n);
   if (balance < needed) throw new ApiError(`This wallet holds ${(Number(balance) / 1e9).toFixed(4)} SOL; this launch needs about ${(Number(needed) / 1e9).toFixed(3)} SOL${form.devBuyLamports ? ' with the dev buy' : ''}`);
-  const recent = one("SELECT COUNT(*) AS n FROM launches WHERE launcher = ? AND created_at > ? AND status <> 'failed'", launcher, now() - 86_400_000).n;
-  if (recent >= LAUNCHES_PER_WALLET_DAY) throw new ApiError('This wallet has launched enough tokens for today', 429);
+  const recent = LAUNCHES_PER_WALLET_DAY > 0 ? one("SELECT COUNT(*) AS n FROM launches WHERE launcher = ? AND created_at > ? AND status <> 'failed'", launcher, now() - 86_400_000).n : 0;
+  if (LAUNCHES_PER_WALLET_DAY > 0 && recent >= LAUNCHES_PER_WALLET_DAY) throw new ApiError('This wallet has launched enough tokens for today', 429);
   // every CA ends in `edge`: the pool is checked BEFORE the logo is pinned (refusing costs nothing), a key taken after
   const reserved = vanity.pinnedFor(launcher) || one("SELECT 1 AS x FROM vanity WHERE state = 'issued' AND launcher = ? AND issued_at > ?", launcher, now() - 15 * 60_000);
   if (!reserved && vanity.freshCount() === 0) throw new ApiError('No edge address is ready right now. Try again in a few minutes.', 503);
