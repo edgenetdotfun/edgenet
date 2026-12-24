@@ -155,7 +155,32 @@ export function readImage(body) {
 
 /** ipfs.io only answers browsers running its service worker: coins record gateway.pinata.cloud URIs. */
 export const PINATA_GATEWAY = env('PINATA_GATEWAY', 'https://gateway.pinata.cloud').replace(/\/$/, '');
-export async function pinMetadata({ image, form }) {
+// Pinata refused (plan limit, outage): launches store their image + metadata on this server instead (selfHost) and
+// skip Pinata for PINATA_RETRY_MS. PIN_MODE=self always self-hosts, PIN_MODE=pinata never does.
+let pinataDownUntil = 0;
+const PUBLIC_BASE = env('PUBLIC_URL', 'https://edgenet.fun').replace(/\/$/, '');
+function selfHost({ image, form }) {
+  const ext = { 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp' }[image.type] || '.jpg';
+  const img = images.storeMeta(Buffer.from(image.bytes), ext);
+  const metadata = metadataJson(form, `${PUBLIC_BASE}/m/${img}`);
+  const json = images.storeMeta(Buffer.from(JSON.stringify(metadata)), '.json');
+  return { uri: `${PUBLIC_BASE}/m/${json}`, metadata, host: 'self' };
+}
+const metadataJson = (form, image) => ({
+  name: form.name, symbol: form.symbol, description: form.description, image, showName: true, createdOn: 'https://pump.fun',
+  ...(form.socials.twitter ? { twitter: form.socials.twitter } : {}), ...(form.socials.telegram ? { telegram: form.socials.telegram } : {}), ...(form.socials.website ? { website: form.socials.website } : {}),
+});
+export async function pinMetadata(args) {
+  const mode = env('PIN_MODE', 'auto');
+  if (mode === 'self' || (mode === 'auto' && (Date.now() < pinataDownUntil || !env('PINATA_JWT', '')))) return selfHost(args);
+  try { return await pinPinata(args); } catch (e) {
+    if (mode === 'pinata') throw e;
+    pinataDownUntil = Date.now() + num('PINATA_RETRY_MS', 30 * 60_000);
+    console.warn(`[launch] Pinata refused (${e.message}); self-hosting metadata for the next ${Math.round(num('PINATA_RETRY_MS', 30 * 60_000) / 60_000)} min`);
+    return selfHost(args);
+  }
+}
+async function pinPinata({ image, form }) {
   const jwt = env('PINATA_JWT', '');
   if (!jwt) throw new ApiError('Launching is not set up on this server yet (no IPFS key).', 503);
   const base = env('PINATA_UPLOADS', 'https://uploads.pinata.cloud');
@@ -172,10 +197,7 @@ export async function pinMetadata({ image, form }) {
   };
   const ext = { 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp' }[image.type] || '.jpg';
   const imageCid = await pin(new Blob([image.bytes], { type: image.type }), `${form.symbol}-image${ext}`);
-  const metadata = {
-    name: form.name, symbol: form.symbol, description: form.description, image: `${PINATA_GATEWAY}/ipfs/${imageCid}`, showName: true, createdOn: 'https://pump.fun',
-    ...(form.socials.twitter ? { twitter: form.socials.twitter } : {}), ...(form.socials.telegram ? { telegram: form.socials.telegram } : {}), ...(form.socials.website ? { website: form.socials.website } : {}),
-  };
+  const metadata = metadataJson(form, `${PINATA_GATEWAY}/ipfs/${imageCid}`);
   const metaCid = await pin(new Blob([JSON.stringify(metadata)], { type: 'application/json' }), `${form.symbol}-metadata.json`);
   return { uri: `${PINATA_GATEWAY}/ipfs/${metaCid}`, metadata };
 }

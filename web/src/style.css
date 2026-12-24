@@ -718,3 +718,9 @@ header.top.open .menu-btn { background: rgba(255, 255, 255, .08); }
   .twin-list .lrow > :nth-child(2) { display: none; }
 }
 .qpage .panel h2, .twinsec .panel h2 { font-size: 22px; letter-spacing: -0.01em; line-height: 1.2; margin: 6px 0 10px; }
+.pill.pqsigned { text-decoration: none; color: var(--green); border-color: rgba(20,241,149,.4); }
+.pill.pqsigned svg, .qbadge svg { vertical-align: -1px; }
+#deployer h2 svg { vertical-align: -1px; color: var(--green); }
+.deppage #depout { max-width: 720px; margin: 22px auto 0; display: grid; gap: 16px; }
+.deppage .panel h2 { font-size: 22px; letter-spacing: -0.01em; line-height: 1.2; margin: 6px 0 10px; text-align: center; }
+.deppage .panel > .pill { display: table; margin: 0 auto 10px; }

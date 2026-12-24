@@ -95,11 +95,15 @@ const paintView = (r) => ({
 });
 // where the creator fee goes: the holder-rewards account, a split's sharing config (pump.fun's own), or the launcher
 const rewardsAccount = (r) => (r.holder_rewards ? holderRewardsAddress(new PublicKey(r.mint)).toBase58() : r.split_json ? sharingConfigAddress(r.mint).toBase58() : r.launcher);
+// the Edgenet key that signed the launch, or null
+const pqSigned = (mint) => { try { return one("SELECT address FROM pq_posts WHERE mint = ? AND kind = 'pqlaunch' AND status IN ('sent', 'done') AND hidden = 0 ORDER BY id LIMIT 1", mint)?.address ?? null; } catch { return null; } };
 const coinView = (r, caps, { grid = false } = {}) => ({
   mint: r.mint, name: r.name, symbol: r.symbol, description: r.description, image: r.image, launcher: r.launcher,
   socials: JSON.parse(r.socials_json || '{}'), holderRewards: Boolean(r.holder_rewards), splitRewards: Boolean(r.split_json), liveAt: r.live_at,
   pumpUrl: `https://pump.fun/coin/${r.mint}`,
   official: getKv('official', null)?.mint === r.mint,
+  // the launcher's Quantum ID key signed this launch on Edgenet (api/social.mjs kind 'pqlaunch')
+  pqSigned: pqSigned(r.mint),
   devBuySol: Number(BigInt(r.dev_buy_lamports || '0')) / 1e9,
   // the token it trades against: SOL, or (pair) another token: this site's (e.g. $EDGE) or any pump.fun pair
   pair: r.pair_mint ? { mint: r.pair_mint, symbol: one('SELECT symbol FROM launches WHERE mint = ?', r.pair_mint)?.symbol ?? r.pair_symbol ?? null } : null,

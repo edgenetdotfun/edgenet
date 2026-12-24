@@ -26,10 +26,12 @@ export function backup(wallet) {
   const seed = localStorage.getItem(KEY(wallet));
   return seed ? JSON.stringify({ edgenetQuantumId: 1, wallet, address: local(wallet).addressB58, seed }, null, 2) : null;
 }
-export function restore(wallet, text) {
+/** Loads a key backup for this wallet. anyWallet: a backup made for another wallet is accepted too (one key, several
+ *  wallets: each still links it with its own signature). */
+export function restore(wallet, text, { anyWallet = false } = {}) {
   let j; try { j = JSON.parse(text); } catch { throw new Error('That is not an Edgenet Quantum ID backup file.'); }
   if (!/^[0-9a-f]{64}$/.test(j?.seed || '')) throw new Error('That is not an Edgenet Quantum ID backup file.');
-  if (j.wallet && j.wallet !== wallet) throw new Error(`This backup belongs to wallet ${j.wallet.slice(0, 4)}…${j.wallet.slice(-4)}. Connect that wallet first.`);
+  if (j.wallet && j.wallet !== wallet && !anyWallet) throw new Error(`This backup belongs to wallet ${j.wallet.slice(0, 4)}…${j.wallet.slice(-4)}. Connect that wallet first.`);
   localStorage.setItem(KEY(wallet), j.seed);
   return local(wallet);
 }

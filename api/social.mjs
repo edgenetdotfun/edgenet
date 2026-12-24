@@ -8,6 +8,9 @@
  *   canvas       a holder repaints up to 48 pixels of the token's block; the canvas is the painting plus every edit, in order
  *   announcement the token's launcher posts an update
  *   artsig       the token's launcher signs its painting (once)
+ *   pqlaunch     SIGNED LAUNCH: the launcher's Quantum ID key signs that it launched this token (its mint and launch tx).
+ *                The ID itself was linked by the wallet's own signature, so the post-quantum key is tied to the token;
+ *                one key linked to several wallets gathers all their signed launches (a deployer record, /deployer/<key>)
  *   claim        QUANTUM CLAIM: the wallet's holdings at one slot (api/exposure.mjs) and its Quantum ID key, the
  *                statement signed by the wallet (ed25519) like an ID, the transaction by the ID key (ML-DSA-44)
  * Flow: prepare (the server builds the message; nothing is signed) → the browser checks the memo and signs with its key →
@@ -52,12 +55,13 @@ CREATE INDEX IF NOT EXISTS pq_posts_wallet ON pq_posts (wallet, kind, created_at
 `);
 
 const log = (m) => console.log(`[social] ${m}`);
+export const SIGNED_LAUNCH_HEAD = 'EDGENET SIGNED LAUNCH v1';
 const PREPARED_TTL = 60_000;
 const COLS = 36, ROWS = 25;
 export const PALETTE = ['⬛', '⬜', '🟥', '🟧', '🟨', '🟩', '🟦', '🟪', '🟫'];
 const MAX_PIXELS = 48;
 const LIMITS = { // per wallet: [count, window ms]
-  id: [5, 3_600_000], claim: [3, 3_600_000], guestbook: [1, 60_000], canvas: [1, 20_000], announcement: [3, 3_600_000], artsig: [3, 3_600_000],
+  id: [5, 3_600_000], claim: [3, 3_600_000], pqlaunch: [30, 3_600_000], guestbook: [1, 60_000], canvas: [1, 20_000], announcement: [3, 3_600_000], artsig: [3, 3_600_000],
 };
 const GLOBAL_PER_HOUR = num('SOCIAL_PER_HOUR', 600);
 
@@ -141,6 +145,12 @@ export async function prepare(body) {
       if (h <= 0n) throw new ApiError(`Only holders of $${t.symbol} can ${kind === 'canvas' ? 'paint its canvas' : 'sign its guestbook'}`, 403);
       data.holding = h.toString();
     } else if (t.launcher !== wallet) throw new ApiError(`Only the wallet that launched $${t.symbol} can do this`, 403);
+
+    if (kind === 'pqlaunch') {
+      if (!t.sig) throw new ApiError('The launch is not confirmed yet', 409);
+      if (one("SELECT 1 x FROM pq_posts WHERE mint = ? AND kind = 'pqlaunch' AND status IN ('sent', 'done')", mint)) throw new ApiError('This launch is already signed', 409);
+      memo = `${SIGNED_LAUNCH_HEAD}\n${tokenLine}\ndeployer: ${wallet}\nedgenet key: ${address}\nlaunch tx: ${t.sig}`;
+    }
 
     if (kind === 'guestbook') {
       const text = cleanText(body.text, 280);
@@ -286,3 +296,30 @@ export const totals = () => ({
   ids: one('SELECT COUNT(*) n FROM pq_ids').n,
   posts: one("SELECT COUNT(*) n FROM pq_posts WHERE status = 'done'").n,
 });
+
+/* ───────────── signed launches: the deployer record of a post-quantum key ───────────── */
+const signedRow = (mint) => one("SELECT * FROM pq_posts WHERE mint = ? AND kind = 'pqlaunch' AND status IN ('sent', 'done') ORDER BY id LIMIT 1", mint);
+export const isSigned = (mint) => Boolean(signedRow(mint));
+function keyLaunches(address) {
+  return all(`SELECT p.mint, p.tx, p.status, p.done_at, p.created_at, l.symbol, l.name, l.image, l.launcher, l.live_at FROM pq_posts p JOIN launches l ON l.mint = p.mint
+    WHERE p.kind = 'pqlaunch' AND p.address = ? AND p.status IN ('sent', 'done') AND p.hidden = 0 ORDER BY l.live_at DESC`, address)
+    .map((r) => ({ mint: r.mint, symbol: r.symbol, name: r.name, image: r.image, wallet: r.launcher, liveAt: r.live_at, tx: r.tx, txUrl: r.tx ? txUrl(r.tx) : null, status: r.status }));
+}
+/** A token's signed launch, and how many launches the same post-quantum key has signed. */
+export function deployerOf(mint) {
+  const p = signedRow(String(mint));
+  if (!p) return { signed: null };
+  const launches = keyLaunches(p.address);
+  return { signed: { address: p.address, wallet: p.wallet, tx: p.tx, txUrl: p.tx ? txUrl(p.tx) : null, slot: p.slot, status: p.status, memo: p.memo, at: p.done_at || p.created_at },
+    launches: launches.length, wallets: new Set(launches.map((x) => x.wallet)).size };
+}
+/** Everything one post-quantum key has signed as a deployer: its wallets and its launches. */
+export function deployer(address) {
+  if (!isB58Key(address)) throw new ApiError('Not an Edgenet key', 400);
+  const ids = all("SELECT wallet, tx, slot, done_at FROM pq_posts WHERE kind = 'id' AND address = ? AND status = 'done' ORDER BY id", address);
+  const launches = keyLaunches(address);
+  if (!ids.length && !launches.length) throw new ApiError('No Quantum ID with this key', 404);
+  return { address, since: ids[0]?.done_at ?? null,
+    wallets: [...new Map(ids.map((r) => [r.wallet, { wallet: r.wallet, tx: r.tx, txUrl: txUrl(r.tx), at: r.done_at }])).values()],
+    launches };
+}

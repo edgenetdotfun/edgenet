@@ -170,6 +170,8 @@ route('GET', '/api/claim/:id', async ({ params }) => {
   return c;
 });
 route('GET', '/api/coins/:mint/community', async ({ params }) => social.forToken(String(params.mint)));
+route('GET', '/api/coins/:mint/deployer', async ({ params }) => social.deployerOf(String(params.mint)));
+route('GET', '/api/deployer/:address', async ({ params, ip }) => { limit(ip, 'deployer', 300, 600_000); return social.deployer(String(params.address)); });
 route('GET', '/api/pq/id', async ({ query }) => social.idOf(String(query.get('wallet') || '')));
 route('POST', '/api/pq/prepare', async ({ body }) => social.prepare(body || {}), { limit: ['pqprep', 60, 600_000] });
 route('POST', '/api/pq/submit', async ({ body }) => social.submit(body || {}), { limit: ['pqsub', 60, 600_000] });
@@ -280,6 +282,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(302, { location: to, 'cache-control': 'no-store' }); res.end(); return;
       }
     }
+    if (url.pathname.startsWith('/m/')) { if (!images.serveMeta(res, url.pathname.slice(3))) send(res, 404, 'Not found'); return; }
     if (url.pathname.startsWith('/api/logos/')) { if (!images.serveLogo(res, url.pathname.slice('/api/logos/'.length))) send(res, 404, 'Not found'); return; }
     for (const r of routes) {
       const m = url.pathname.match(r.re);

@@ -228,7 +228,7 @@ async function render() {
   const [, page, arg] = location.pathname.split('/');
   config = await api(`/api/config${wallet.state() ? `?wallet=${wallet.state().address}` : ''}`).catch(() => config);
   setEdgeRpc(config?.edge?.rpc);
-  const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'quantum' ? quantumPage(arg) : page === 'stats' ? statsPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : page === 'tx' ? txPage() : homePage();
+  const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'quantum' ? quantumPage(arg) : page === 'deployer' ? deployerPage() : page === 'stats' ? statsPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : page === 'tx' ? txPage() : homePage();
   app.innerHTML = header() + body + footer();
   bindHeader();
   window.scrollTo(0, 0);
@@ -238,6 +238,7 @@ async function render() {
   else if (page === 'gallery') loadGallery();
   else if (page === 'id') loadId();
   else if (page === 'quantum') loadQuantum(arg);
+  else if (page === 'deployer') loadDeployerPage(arg);
   else if (page === 'log') loadLog();
   else if (page === 'stats') loadStats();
   else if (page === 'my-tokens') loadMyTokens();
@@ -385,6 +386,7 @@ function paintLabel(p) {
   if (p.status === 'failed') return 'Paint failed';
   return '';
 }
+const PQ_ICON = '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M8 1.5 13.5 4v4c0 3.2-2.3 5.7-5.5 6.5C4.8 13.7 2.5 11.2 2.5 8V4L8 1.5Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m5.5 8 1.8 1.8L10.8 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
 const BLOCK_ICON = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="5" y="5" width="6" height="6" fill="currentColor"/></svg>';
 function card(c, { progress = false } = {}) {
   const pct = progress && c.cap?.progress != null ? Math.round(c.cap.progress * 1000) / 10 : null; // curve board only
@@ -397,7 +399,7 @@ function card(c, { progress = false } = {}) {
     <div class="art">${art}</div>
     <div class="meta"><div><b>${esc(c.name)}</b><span class="sym">$${esc(c.symbol)}</span></div><div class="cap"><b>${usd(c.cap?.capUsd)}</b><span>mcap</span></div></div>
     ${pct != null ? `<div class="prog" title="Bonding curve progress"><span><i style="width:${pct}%"></i></span><small>${pct}%</small></div>` : ''}
-    <div class="foot-row"><span class="pill ${c.paint.status}">${c.paint.status === 'painted' ? BLOCK_ICON + ' ' : ''}${paintLabel(c.paint)}</span><small>${c.official ? '<em class="off">first token</em>' : ago(c.liveAt)}</small></div>
+    <div class="foot-row"><span class="pill ${c.paint.status}">${c.paint.status === 'painted' ? BLOCK_ICON + ' ' : ''}${paintLabel(c.paint)}</span><small>${c.pqSigned ? `<span class="qbadge" title="Launched by a Quantum ID: signed with a post-quantum key">${PQ_ICON} signed</span> ` : ''}${c.official ? '<em class="off">first token</em>' : ago(c.liveAt)}</small></div>
   </a>`;
 }
 
@@ -695,6 +697,7 @@ function launchPage() {
         </div>
         ${pairField()}
         ${rewardsField()}
+        <label class="check" id="pqsign" hidden><input type="checkbox" name="pqSign" checked><span><b>Sign with my Quantum ID</b><small>Your post-quantum key signs this launch on Edgenet, and the token shows it was launched by your Quantum ID.</small></span></label>
         <label><span>Dev buy <span class="muted">(optional, SOL)</span></span><input name="devBuySol" type="number" min="0" max="${config?.devBuy?.maxSol ?? 50}" step="0.01" inputmode="decimal" placeholder="0" ${config?.devBuy && !config.devBuy.ready ? 'disabled' : ''}><small id="dbq">${config?.devBuy && !config.devBuy.ready ? 'Dev buys switch on shortly.' : ''}</small></label>
         <label class="drop-zone"><input type="file" name="image" accept="image/png,image/jpeg,image/webp,image/gif" required><span id="dz">Drop a logo or <u>browse</u><small>PNG, JPG, WebP or GIF, up to 5 MB</small></span></label>
         <div class="animate" id="anim" hidden><span>Animate <span class="muted">(optional)</span></span>
@@ -826,6 +829,8 @@ function bindLaunch() {
     choose(b);
   });
   bindSplit(f);
+  const showPq = () => { const w = wallet.state()?.address; $('#pqsign').hidden = !(w && qid.local(w)); };
+  showPq(); cleanup.push(wallet.onChange(showPq));
   let pq;
   f.addEventListener('input', (e) => { if (e.target.id === 'pairq-in') { clearTimeout(pq); pq = setTimeout(drawPairList, 200); } });
   f.addEventListener('keydown', (e) => { if (e.target.id === 'pairq-in' && e.key === 'Enter') e.preventDefault(); });
@@ -871,6 +876,7 @@ function bindLaunch() {
       const [signed, lockSigned] = prep.lockTransaction ? await wallet.signTransactions([prep.transaction, prep.lockTransaction]) : [await wallet.signTransaction(prep.transaction)];
       st.textContent = 'Sending to Solana…';
       const r = await api('/api/launch/submit', { mint: prep.mint, transaction: signed, lockTransaction: lockSigned || null, messageSig });
+      if (f.pqSign?.checked && !$('#pqsign').hidden) sessionStorage.setItem(`pqsign:${prep.mint}`, '1'); // the token page signs it once live
       st.textContent = r.status === 'live' ? 'Live. Taking you to your token…' : 'Sent. Waiting for it to confirm…';
       setTimeout(() => go(`/coin/${prep.mint}`), 800);
     } catch (err) {
@@ -958,7 +964,7 @@ async function loadCoin(mint) {
     <section class="c-head">
       <div class="c-thumb">${painted ? gridHtml(p.grid, { cls: 'thumb' }) : `<img src="${esc(c.image)}" alt="">`}</div>
       <div class="c-name">
-        <span class="pill ${p.status}">${painted ? BLOCK_ICON + ' ' : ''}${paintLabel(p)}</span>${c.official ? ' <span class="pill official">First token</span>' : ''}
+        <span class="pill ${p.status}">${painted ? BLOCK_ICON + ' ' : ''}${paintLabel(p)}</span>${c.official ? ' <span class="pill official">First token</span>' : ''}${c.pqSigned ? ` <a class="pill pqsigned" href="/deployer/${esc(c.pqSigned)}" title="Launched by a Quantum ID: see every launch this post-quantum key signed">${PQ_ICON} Post-quantum signed</a>` : ''}
         <h1>${esc(c.name)} <span class="sym">$${esc(c.symbol)}</span></h1>
         <button class="ca-line" data-copy="${esc(c.mint)}" title="Copy">${esc(c.mint)}</button>
       </div>
@@ -1005,11 +1011,12 @@ async function loadCoin(mint) {
             ${row('Launched by', ext(pr.launcherUrl, short(c.launcher), 'mono'))}
             ${c.devBuySol ? row('Dev buy', `${c.devBuySol} SOL`) : ''}
             ${row('Launch tx', ext(pr.launchTxUrl, short(pr.launchTx), 'mono'))}
-            ${pr.metadataUrl ? row('Metadata', ext(pr.metadataUrl, 'IPFS')) : ''}
+            ${pr.metadataUrl ? row('Metadata', ext(pr.metadataUrl, /\/ipfs\//.test(pr.metadataUrl) ? 'IPFS' : 'JSON')) : ''}
             ${['twitter', 'telegram', 'website'].filter((k) => c.socials?.[k]).map((k) => row(k === 'twitter' ? 'X' : k[0].toUpperCase() + k.slice(1), ext(c.socials[k], 'open'))).join('')}
           </div>
           ${c.description ? `<p class="desc">${esc(c.description)}</p>` : ''}
         </article>
+        <article class="panel" id="deployer"></article>
       </div>
     </section>
     ${painted ? '<section class="pq" id="pq"></section><section class="pq twinsec" id="twinbox"></section><section class="community" id="community"></section>' : ''}`;
@@ -1030,6 +1037,7 @@ async function loadCoin(mint) {
     loadTwin(c);
     loadCommunity(c);
   }
+  loadDeployer(c);
   if (!painted) { const t = setTimeout(() => location.pathname === `/coin/${mint}` && loadCoin(mint), 5000); cleanup.push(() => clearTimeout(t)); }
 }
 
@@ -1364,7 +1372,7 @@ function logPage() {
   </main>`;
 }
 const edgeTxLink = (tx, text) => ext(`/tx/${tx}`, text); // the explorer, or the archive for an earlier Edgenet
-const KIND_LABEL = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature', twin: 'Quantum twin', 'twin-sync': 'Twin sync', claim: 'Quantum claim' };
+const KIND_LABEL = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature', twin: 'Quantum twin', 'twin-sync': 'Twin sync', claim: 'Quantum claim', pqlaunch: 'Signed launch' };
 async function allLeaves() {
   const out = [];
   for (;;) { const { leaves } = await api(`/api/log/leaves?from=${out.length}&limit=5000`); out.push(...leaves); if (leaves.length < 5000) return out; }
@@ -1567,10 +1575,11 @@ async function loadId() {
     }
     if (st.pending) { box.innerHTML = '<p class="center">Recording your Quantum ID on Edgenet…</p>'; setTimeout(draw, 2500); return; }
     box.innerHTML = `${l ? `<p class="center">Your wallet has a Quantum ID (${short(l.address)}), but this browser does not hold its key. Import your backup, or link a new key from this browser.</p>` : '<p class="center">Create your post-quantum key and link it to this wallet. Your wallet signs one message; nothing is spent.</p>'}
-      <div class="cta"><button class="btn" id="idlink">${l ? 'Link a new key' : 'Create my Quantum ID'}</button>${l ? '<label class="btn ghost">Import backup<input type="file" id="idimport" accept=".json,application/json" hidden></label>' : ''}</div>
+      <div class="cta"><button class="btn" id="idlink">${mine && (!l || mine.addressB58 !== l.address) ? 'Link this key to this wallet' : l ? 'Link a new key' : 'Create my Quantum ID'}</button><label class="btn ghost">${l ? 'Import backup' : 'Use a key from another wallet'}<input type="file" id="idimport" accept=".json,application/json" hidden></label></div>
+      ${mine && (!l || mine.addressB58 !== l.address) ? `<p class="muted center small">This browser holds key ${esc(short(mine.addressB58))}. Linking it here gathers this wallet's signed launches under the same Quantum ID.</p>` : ''}
       <p class="muted center small" id="idmsg"></p>`;
     $('#idimport')?.addEventListener('change', async (e) => {
-      try { qid.restore(w, await e.target.files[0].text()); draw(); } catch (err) { $('#idmsg').textContent = err.message; }
+      try { qid.restore(w, await e.target.files[0].text(), { anyWallet: true }); draw(); } catch (err) { $('#idmsg').textContent = err.message; }
     });
     $('#idlink').onclick = async () => {
       const b = $('#idlink'); b.disabled = true;
@@ -1754,6 +1763,99 @@ async function loadQuantum(arg) {
   if (w) run(w);
   const off = wallet.onChange(() => { const d = $('#qclaim'); if (d && f.w.value.trim()) run(f.w.value.trim()); });
   cleanup.push(off);
+}
+
+/* ───────────── signed launches: a post-quantum key behind a launch, and its deployer record (api/social.mjs) ───────────── */
+async function loadDeployer(c) {
+  const box = $('#deployer');
+  if (!box) return;
+  const d = await api(`/api/coins/${c.mint}/deployer`).catch(() => null);
+  if (!box.isConnected) return;
+  const w = wallet.state()?.address, isLauncher = w && w === c.launcher;
+  if (d?.signed) {
+    const s = d.signed;
+    box.innerHTML = `<h2>${PQ_ICON} Deployer</h2>
+      <p>Launched by a Quantum ID: the launcher's post-quantum key signed this launch on Edgenet.</p>
+      <div class="prows">
+        ${row('Quantum ID', `<a class="mono" href="/deployer/${esc(s.address)}">${esc(short(s.address))}</a>`)}
+        ${row('Signed launches', `<a href="/deployer/${esc(s.address)}">${num(d.launches)}${d.wallets > 1 ? ` from ${num(d.wallets)} wallets` : ''}</a>`)}
+        ${row('Signed', s.tx ? `${ext(s.txUrl, `block ${num(s.slot)}`)} · ${ago(s.at)}` : 'recording…')}
+      </div>
+      ${s.tx ? '<div class="cta left"><button class="btn ghost" id="depverify">Verify it yourself</button></div><div class="verify" id="v-dep" hidden></div>' : ''}`;
+    $('#depverify')?.addEventListener('click', () => verifyDeployer(c, s));
+    if (!s.tx) { const t = setTimeout(() => location.pathname === `/coin/${c.mint}` && loadDeployer(c), 5000); cleanup.push(() => clearTimeout(t)); }
+    return;
+  }
+  if (!isLauncher) { box.remove(); return; }
+  const id = await api(`/api/pq/id?wallet=${w}`).catch(() => ({}));
+  const k = qid.local(w), ready = k && id.linked?.address === k.addressB58;
+  box.innerHTML = `<h2>${PQ_ICON} Deployer</h2>
+    <p>Sign this launch with your Quantum ID: your post-quantum key records on Edgenet that you launched it, and every launch you sign builds one deployer record, across wallets.</p>
+    ${ready ? '<div class="cta left"><button class="btn" id="depsign">Sign this launch</button></div><p class="muted small" id="depmsg">No wallet prompt: your Quantum ID key signs it in this browser.</p>' : `<div class="cta left"><a class="btn ghost" href="/id">${id.linked ? 'Open your Quantum ID in this browser' : 'Create a Quantum ID'}</a></div>`}`;
+  const sign = async () => {
+    const b = $('#depsign'); if (b) b.disabled = true;
+    try {
+      await qid.act(api, w, PAINTER(), { kind: 'pqlaunch', mint: c.mint }, (m) => m.includes(c.mint) && m.includes(`deployer: ${w}`) && m.includes(`launch tx: ${c.proof.launchTx}`));
+      sessionStorage.removeItem(`pqsign:${c.mint}`);
+      toast('Launch signed. Recording on Edgenet…');
+      setTimeout(() => location.pathname === `/coin/${c.mint}` && loadDeployer(c), 2500);
+    } catch (e) { const m = $('#depmsg'); if (m) m.textContent = e.message; if (b) b.disabled = false; }
+  };
+  $('#depsign')?.addEventListener('click', sign);
+  // asked for on the launch form: signed as soon as the launch is live
+  if (ready && sessionStorage.getItem(`pqsign:${c.mint}`) && c.proof.launchTx) sign();
+}
+/** The signed launch, and the Quantum ID link that ties its key to the launching wallet, both checked in the browser. */
+async function verifyDeployer(c, s) {
+  const out = $('#v-dep'), btn = $('#depverify');
+  await verifyRecord(out, btn, s.tx, s.memo, s.address, (v) => {
+    const f = parseRecord(v.text);
+    return [[f.token === `$${c.symbol} ${c.mint}` && f['launch tx'] === c.proof.launchTx, "It names this token and its launch transaction on Solana"],
+      [f.deployer === c.launcher, `It names the wallet that launched it (${short(c.launcher)})`]];
+  });
+  const ul = $('#v-dep ul');
+  if (!ul) return;
+  try {
+    const d = await api(`/api/deployer/${s.address}`);
+    const link = d.wallets.find((x) => x.wallet === c.launcher);
+    if (!link) { ul.insertAdjacentHTML('beforeend', checkLi([false, 'The launching wallet linked this key as its Quantum ID'])); return; }
+    const v = await verifyTx(link.tx);
+    const lines = v.text.split('\n'), sig = (lines.pop() || '').replace('wallet signature: ', '');
+    let ok = false; try { ok = ed25519.verify(bs58.decode(sig), new TextEncoder().encode(lines.join('\n')), bs58.decode(c.launcher)); } catch {}
+    const f = parseRecord(lines.join('\n'));
+    ul.insertAdjacentHTML('beforeend', checkLi([ok && f.wallet === c.launcher && f['edgenet key'] === s.address && v.sigs.some((x) => x.signer === s.address && x.valid),
+      `The launching wallet itself linked this key as its Quantum ID (ed25519 + ML-DSA-44, Edgenet block ${num(v.slot)})`]));
+  } catch (e) { ul.insertAdjacentHTML('beforeend', checkLi([null, `The Quantum ID link could not be read (${e.message})`])); }
+}
+function deployerPage() {
+  return `<main class="wrap docs deppage">
+    <div class="pixels small" aria-hidden="true"></div>
+    <h1>Deployer.</h1>
+    <p class="sub center">Every launch signed by one post-quantum key, from any wallet it is linked to. A record a fresh wallet cannot fake.</p>
+    <div id="depout"><p class="muted center">Loading…</p></div>
+  </main>`;
+}
+async function loadDeployerPage(address) {
+  const out = $('#depout');
+  let d;
+  try { d = await api(`/api/deployer/${encodeURIComponent(address || '')}`); } catch (e) { out.innerHTML = `<p class="bad center">${esc(e.message)}</p>`; return; }
+  if (!out.isConnected) return;
+  out.innerHTML = `<article class="panel">
+      <span class="pill painted">${PQ_ICON} Quantum ID</span>
+      <div class="prows">
+        ${row('Post-quantum key', `<span class="mono" title="${esc(d.address)}">${esc(short(d.address))}</span>`)}
+        ${row('Signature', 'ML-DSA-44 · post-quantum')}
+        ${row('Signed launches', num(d.launches.length))}
+        ${row('Linked wallets', num(d.wallets.length))}
+        ${d.since ? row('Since', new Date(d.since).toLocaleDateString('en-GB', { dateStyle: 'medium' })) : ''}
+      </div>
+    </article>
+    <article class="panel"><h2>Signed launches</h2>
+      ${d.launches.length ? `<div class="twin-list">${d.launches.map((x) => `<div class="lrow"><a href="/coin/${esc(x.mint)}"><b>$${esc(x.symbol)}</b> <span class="muted">${esc(x.name)}</span></a><span class="mono muted">${esc(short(x.wallet))}</span><span>${x.tx ? ext(x.txUrl, ago(x.liveAt)) : 'recording…'}</span></div>`).join('')}</div>` : '<p class="muted center">No signed launches yet.</p>'}
+    </article>
+    <article class="panel"><h2>Wallets</h2>
+      <div class="twin-list">${d.wallets.map((x) => `<div class="lrow"><span class="mono">${esc(short(x.wallet))}</span><span class="muted">linked ${ago(x.at)}</span><span>${ext(x.txUrl, 'Edgenet')}</span></div>`).join('')}</div>
+    </article>`;
 }
 
 function download(name, text) {

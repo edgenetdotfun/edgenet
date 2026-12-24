@@ -39,6 +39,30 @@ export function ipfsPath(url) {
   return m ? m[1].replace(/[?#].*$/, '') : null;
 }
 
+/* ── SELF-HOSTED METADATA (when Pinata refuses uploads): a launch's image and metadata JSON stored here under their
+ * sha256, served at /m/<hash>.<ext> forever (pump.fun's metadata URI cannot change after the launch, so these files
+ * are NEVER removed: not by gc() below, not by a reset). ── */
+export const META_DIR = path.join(path.dirname(DB_PATH), 'meta');
+const META_TYPE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.json': 'application/json' };
+/** Stores bytes under their hash; returns the file name (`<32 hex>.<ext>`). Idempotent. */
+export function storeMeta(bytes, ext) {
+  if (!META_TYPE[ext]) throw new Error('bad type');
+  fs.mkdirSync(META_DIR, { recursive: true });
+  const name = `${createHash('sha256').update(bytes).digest('hex').slice(0, 32)}${ext}`;
+  const file = path.join(META_DIR, name);
+  if (!fs.existsSync(file)) { fs.writeFileSync(`${file}.tmp`, bytes); fs.renameSync(`${file}.tmp`, file); }
+  return name;
+}
+/** GET /m/<name>: long-cached, any origin (wallets and indexers fetch it). */
+export function serveMeta(res, name) {
+  if (!/^[0-9a-f]{32}\.(png|jpg|gif|webp|json)$/.test(name)) return false;
+  const file = path.join(META_DIR, name);
+  if (!fs.existsSync(file)) return false;
+  res.writeHead(200, { 'content-type': META_TYPE[name.slice(name.lastIndexOf('.'))], 'cache-control': 'public, max-age=31536000, immutable', 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff' });
+  fs.createReadStream(file).pipe(res);
+  return true;
+}
+
 /** Stores bytes under their hash; returns the site path (`/api/logos/<hash>.<ext>`). Idempotent. */
 export function storeImage(bytes) {
   const type = imageType(bytes);
