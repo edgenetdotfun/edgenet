@@ -9,7 +9,7 @@ export const setEdgeRpc = (url) => { if (/^https?:\/\//.test(url || '')) EDGE_RP
 /** Parse + verify one v2 transaction (lib/edge.js). Returns every step so the page can show them. */
 export const verifyTxBytes = inspectV2;
 
-async function rpc(method, params) {
+export async function rpc(method, params) {
   const r = await fetch(EDGE_RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(10_000) });
   const j = await r.json();
   if (j.error) throw new Error(j.error.message);

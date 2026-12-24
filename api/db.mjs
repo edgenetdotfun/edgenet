@@ -49,6 +49,30 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- an earlier prepared launch of the same mint, kept when it is prepared again: the wallet may still sign the earlier one
 CREATE TABLE IF NOT EXISTS launch_preps (hash TEXT PRIMARY KEY, mint TEXT NOT NULL, row TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS launch_preps_mint ON launch_preps(mint);
+-- QUANTUM TWINS (api/twins.mjs): every Edgenet transaction that creates or syncs a token's twin, per Edgenet cluster.
+-- kind 'twin' creates it, 'twin-sync' mints/burns holders' twin balances to one holder backup (backup_id = edge_records.id)
+CREATE TABLE IF NOT EXISTS twin_txs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mint TEXT NOT NULL, genesis TEXT NOT NULL, kind TEXT NOT NULL, backup_id INTEGER,
+  changes TEXT,                  -- twin-sync: [[edgenet address, wallet, amount]] the target balances it sets
+  status TEXT NOT NULL DEFAULT 'queued',  -- queued | sent | done | failed
+  tx TEXT, slot INTEGER, last_valid INTEGER, tries INTEGER NOT NULL DEFAULT 0, error TEXT,
+  created_at INTEGER NOT NULL, done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS twin_txs_mint ON twin_txs (mint, genesis, kind, id);
+CREATE INDEX IF NOT EXISTS twin_txs_status ON twin_txs (status, id);
+-- each holder's twin balance as the last landed sync set it (an account exists once a row does)
+CREATE TABLE IF NOT EXISTS twin_balances (
+  mint TEXT NOT NULL, genesis TEXT NOT NULL, owner TEXT NOT NULL, wallet TEXT NOT NULL, amount TEXT NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (mint, genesis, owner)
+);
+-- QUANTUM CLAIMS (api/exposure.mjs): a wallet's holdings at one Solana slot, which a claim record commits to
+CREATE TABLE IF NOT EXISTS pq_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, wallet TEXT NOT NULL, slot INTEGER NOT NULL, lamports TEXT NOT NULL,
+  data TEXT NOT NULL,            -- [[mint, raw amount]] sorted like a holder list, SOL as the wrapped SOL mint
+  root TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pq_snapshots_wallet ON pq_snapshots (wallet, id);
 `);
 // later columns (each added once to an existing database)
 // pair_mint: the token a coin is paired with (null = SOL), e.g. $EDGE once it is live;

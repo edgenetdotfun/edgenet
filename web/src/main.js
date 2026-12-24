@@ -1,11 +1,12 @@
 import { EFFECTS, animateImage } from './animate.js';
 import * as wallet from './wallet.js';
 import { BRAND } from './brand.js';
-import { verifyTx, verifyTxBytes, setEdgeRpc } from './pq.js';
+import { verifyTx, verifyTxBytes, setEdgeRpc, rpc as edgeRpc } from './pq.js';
+import * as TWIN from '../../lib/twin.js';
 import * as qid from './qid.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import bs58 from 'bs58';
-import { holdersRoot, sha256Hex, parseRecord, parseMessage, parseSplit, MESSAGE_MAX_CHARS } from '../../lib/records.js';
+import { holdersRoot, sha256Hex, parseRecord, parseMessage, parseSplit, MESSAGE_MAX_CHARS, claimStatement, WSOL } from '../../lib/records.js';
 import { leafHash, mth, verifyInclusion, verifyConsistency, toHex, fromHex, parseShard, parseAnchor } from '../../lib/log.js';
 import { decode as rsDecode } from '../../lib/rs.js';
 import { checkTx, checkSplit } from '../../lib/txcheck.js';
@@ -61,7 +62,7 @@ function header() {
   const w = wallet.state();
   return `<header class="top">
     <a class="brand" href="/">${logoImg()}<span>${esc(BRAND.name)}</span></a>
-    <nav id="nav">${[['explore', 'Explore'], ['launch', 'Launch'], ['gallery', 'Gallery'], ['id', 'Quantum ID'], ['stats', 'Stats'], ['docs', 'Docs']].map(([p, t]) => `<a href="/${p}"${location.pathname.split('/')[1] === p ? ' class="on" aria-current="page"' : ''}>${t}</a>`).join('')}<span class="nav-extra">${BRAND.x ? `<a href="${esc(BRAND.x)}" target="_blank" rel="noopener">X</a>` : ''}${BRAND.github ? `<a href="${esc(BRAND.github)}" target="_blank" rel="noopener">GitHub</a>` : ''}</span></nav>
+    <nav id="nav">${[['explore', 'Explore'], ['launch', 'Launch'], ['gallery', 'Gallery'], ['id', 'Quantum ID'], ['quantum', 'Quantum check'], ['stats', 'Stats'], ['docs', 'Docs']].map(([p, t]) => `<a href="/${p}"${location.pathname.split('/')[1] === p ? ' class="on" aria-current="page"' : ''}>${t}</a>`).join('')}<span class="nav-extra">${BRAND.x ? `<a href="${esc(BRAND.x)}" target="_blank" rel="noopener">X</a>` : ''}${BRAND.github ? `<a href="${esc(BRAND.github)}" target="_blank" rel="noopener">GitHub</a>` : ''}</span></nav>
     <div class="right">
       ${config?.official?.mint ? `<button class="ca" data-copy="${esc(config.official.mint)}"><b>CA</b> ${short(config.official.mint)}</button>` : ''}
       ${BRAND.x ? `<a class="icon" href="${esc(BRAND.x)}" target="_blank" rel="noopener" aria-label="X"><svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M18.9 2H22l-7.6 8.7L23 22h-6.8l-5.3-6.9L4.8 22H1.7l8.1-9.3L1 2h7l4.8 6.3L18.9 2Zm-1.2 18h1.9L6.4 3.9H4.4L17.7 20Z"/></svg></a>` : ''}
@@ -227,7 +228,7 @@ async function render() {
   const [, page, arg] = location.pathname.split('/');
   config = await api(`/api/config${wallet.state() ? `?wallet=${wallet.state().address}` : ''}`).catch(() => config);
   setEdgeRpc(config?.edge?.rpc);
-  const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'stats' ? statsPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : page === 'tx' ? txPage() : homePage();
+  const body = page === 'launch' ? launchPage() : page === 'coin' ? '<main class="wrap coin" id="coin"></main>' : page === 'explore' ? explorePage() : page === 'docs' ? docsPage() : page === 'gallery' ? galleryPage() : page === 'id' ? idPage() : page === 'quantum' ? quantumPage(arg) : page === 'stats' ? statsPage() : page === 'log' ? logPage() : page === 'my-tokens' ? myTokensPage() : page === 'tx' ? txPage() : homePage();
   app.innerHTML = header() + body + footer();
   bindHeader();
   window.scrollTo(0, 0);
@@ -236,6 +237,7 @@ async function render() {
   else if (page === 'explore') loadExplore();
   else if (page === 'gallery') loadGallery();
   else if (page === 'id') loadId();
+  else if (page === 'quantum') loadQuantum(arg);
   else if (page === 'log') loadLog();
   else if (page === 'stats') loadStats();
   else if (page === 'my-tokens') loadMyTokens();
@@ -246,7 +248,7 @@ async function render() {
 const footer = () => `<footer class="light foot">
   <div class="wrap cols">
     <div class="about"><b>${esc(BRAND.name)}</b><p>Tokens launched on pump.fun and painted into their own blocks on Edgenet, Solana's post-quantum test cluster by an ML-DSA-44 key.</p></div>
-    <div><h4>Product</h4><a href="/explore">Explore</a><a href="/gallery">Gallery</a><a href="/id">Quantum ID</a><a href="/launch">Launch a token</a><a href="/docs">Docs</a></div>
+    <div><h4>Product</h4><a href="/explore">Explore</a><a href="/gallery">Gallery</a><a href="/id">Quantum ID</a><a href="/quantum">Quantum check</a><a href="/launch">Launch a token</a><a href="/docs">Docs</a></div>
     <div><h4>Protocol</h4><a href="/" data-go="how">How it works</a><a href="/" data-go="inside">Inside a block</a><a href="/log">Transparency log</a><a href="/stats">Live stats</a></div>
     <div><h4>Elsewhere</h4>${BRAND.x ? `<a href="${esc(BRAND.x)}" target="_blank" rel="noopener">X</a>` : ''}${BRAND.github ? `<a href="${esc(BRAND.github)}" target="_blank" rel="noopener">GitHub</a>` : ''}<a href="https://pump.fun" target="_blank" rel="noopener">pump.fun</a><a href="${esc(config?.edge?.painterUrl || 'https://explorer.solana.com/?cluster=edgenet')}" target="_blank" rel="noopener">Edgenet explorer</a></div>
   </div>
@@ -1010,7 +1012,7 @@ async function loadCoin(mint) {
         </article>
       </div>
     </section>
-    ${painted ? '<section class="pq" id="pq"></section><section class="community" id="community"></section>' : ''}`;
+    ${painted ? '<section class="pq" id="pq"></section><section class="pq twinsec" id="twinbox"></section><section class="community" id="community"></section>' : ''}`;
   if (c.split) bindSplitPanel(c);
   if (painted) {
     // the painting draws in row by row; an animated logo then plays its recorded frames on a loop
@@ -1025,6 +1027,7 @@ async function loadCoin(mint) {
       const box = $('#pq'); if (box) { box.innerHTML = pqHtml(c, rec); bindVerify(el, c, rec); $('#rebuild')?.addEventListener('click', () => rebuildLogo(c, rec.logo)); }
     }).catch(() => {});
     bindVerify(el, c, null);
+    loadTwin(c);
     loadCommunity(c);
   }
   if (!painted) { const t = setTimeout(() => location.pathname === `/coin/${mint}` && loadCoin(mint), 5000); cleanup.push(() => clearTimeout(t)); }
@@ -1361,7 +1364,7 @@ function logPage() {
   </main>`;
 }
 const edgeTxLink = (tx, text) => ext(`/tx/${tx}`, text); // the explorer, or the archive for an earlier Edgenet
-const KIND_LABEL = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature' };
+const KIND_LABEL = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature', twin: 'Quantum twin', 'twin-sync': 'Twin sync', claim: 'Quantum claim' };
 async function allLeaves() {
   const out = [];
   for (;;) { const { leaves } = await api(`/api/log/leaves?from=${out.length}&limit=5000`); out.push(...leaves); if (leaves.length < 5000) return out; }
@@ -1587,6 +1590,172 @@ async function loadId() {
   const off = wallet.onChange(() => draw());
   cleanup.push(off);
 }
+/* ───────────── quantum twins: a token's post-quantum copy on Edgenet (api/twins.mjs, lib/twin.js) ───────────── */
+const tokAmount = (raw, dec = 6) => (raw == null ? '–' : (Number(raw) / 10 ** dec).toLocaleString('en-US', { maximumFractionDigits: 2 }));
+async function loadTwin(c) {
+  const box = $('#twinbox');
+  if (!box) return;
+  let t;
+  try { t = (await api(`/api/coins/${c.mint}/twin`)).twin; } catch { return; }
+  if (!box.isConnected) return;
+  if (!t) { box.innerHTML = ''; return; }
+  const w = wallet.state()?.address;
+  const mine = w ? t.claimed.find((x) => x.wallet === w) : null;
+  let you = '';
+  if (w) {
+    const st = await api(`/api/twins?wallet=${w}`).catch(() => null);
+    const x = st?.twins.find((y) => y.mint === c.mint);
+    if (mine) you = `<p class="twin-you ok">Your twin: <b>${tokAmount(mine.amount)} ${esc(TWIN.twinSymbol(c.symbol))}</b> at your Quantum ID ${esc(short(mine.address))}.</p>`;
+    else if (x?.state === 'unclaimed') you = `<p class="twin-you">You held ${tokAmount(x.backupAmount)} $${esc(c.symbol)} at the last holder backup. <a href="/id">Create your Quantum ID</a> and your twin is minted at the next sync.</p>`;
+    else if (x?.state === 'syncing') you = '<p class="twin-you">Your twin is being synced on Edgenet.</p>';
+  }
+  const b = t.backup;
+  box.innerHTML = `<article class="panel twin">
+    <h2>Quantum twin</h2>
+    <p>A post-quantum copy of $${esc(c.symbol)} on Edgenet. Every holder with a Quantum ID holds the same balance there, at their own post-quantum address, synced to each holder backup. The twin cannot be transferred: it mirrors Solana.</p>
+    ${you}
+    <div class="prows">
+      ${row('Twin', t.status === 'done' ? ext(t.url, short(t.twin), 'mono') : 'being created on Edgenet…')}
+      ${row('Authority', `${ext(config?.edge?.painterUrl, short(t.painter), 'mono')} · ML-DSA-44`)}
+      ${row('Claimed', b ? `${num(t.claimedCount)} of ${num(b.holders)} holders` : num(t.claimedCount))}
+      ${row('Mirrored', b ? `${tokAmount(t.claimedAmount)} of ${tokAmount(b.held)} held` : tokAmount(t.claimedAmount))}
+      ${b ? row('Holder backup', `${ext(`/tx/${b.tx}`, `block ${num(b.slot)}`)}${t.syncing ? ' · syncing' : b.synced ? ' · synced' : ''}`) : ''}
+      ${t.lastSync ? row('Last sync', `${ext(t.lastSync.txUrl, short(t.lastSync.tx), 'mono')} · ${ago(t.lastSync.at)}`) : ''}
+      ${t.clusters > 1 ? row('Rebuilt', `after ${t.clusters - 1} Edgenet reset${t.clusters > 2 ? 's' : ''}`) : ''}
+    </div>
+    ${t.claimed.length ? `<div class="twin-list">${t.claimed.slice(0, 10).map((x) => `<div class="lrow"><span class="mono">${esc(short(x.wallet))}</span><span class="mono muted">→ ${esc(short(x.address))}</span><span>${tokAmount(x.amount)}</span></div>`).join('')}</div>` : ''}
+    ${t.status === 'done' ? '<div class="cta left"><button class="btn ghost" id="twinverify">Check it on Edgenet</button></div><div class="verify" id="v-twin" hidden></div>' : ''}
+  </article>`;
+  $('#twinverify')?.addEventListener('click', () => verifyTwin(c, t));
+}
+/** Recomputes every address in the browser and reads the twin and its accounts straight from Edgenet's RPC. */
+async function verifyTwin(c, t) {
+  const out = $('#v-twin'), btn = $('#twinverify');
+  out.hidden = false; btn.disabled = true;
+  out.innerHTML = '<p class="muted">Reading the twin from edgenet.solana.com and checking it in your browser…</p>';
+  try {
+    const checks = [];
+    const twin = TWIN.twinAddress(PAINTER(), c.mint);
+    checks.push([twin === t.twin, `The twin's address derives from the painter's post-quantum key and this token's mint (${short(twin)})`]);
+    const m = await edgeRpc('getAccountInfo', [twin, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
+    const info = m?.value?.data?.parsed?.info;
+    const exts = new Map((info?.extensions || []).map((e) => [e.extension, e.state]));
+    checks.push([m?.value?.owner === TWIN.TOKEN_2022 && info?.mintAuthority === PAINTER(), "It is a Token-2022 mint on Edgenet, and only the painter's ML-DSA-44 key can mint"]);
+    checks.push([exts.has('nonTransferable') && exts.get('permanentDelegate')?.delegate === PAINTER(), 'It cannot be transferred, and only the painter can bring a balance down to match Solana']);
+    const accts = t.claimed.map((x) => TWIN.holderAccount(PAINTER(), twin, x.address));
+    const read = accts.length ? (await edgeRpc('getMultipleAccounts', [accts.slice(0, 100), { encoding: 'jsonParsed', commitment: 'confirmed' }])).value : [];
+    const same = read.every((a, i) => a?.data?.parsed?.info?.owner === t.claimed[i].address && a.data.parsed.info.tokenAmount.amount === t.claimed[i].amount);
+    if (accts.length) checks.push([same, `${read.length} claimed balance${read.length === 1 ? '' : 's'} read from Edgenet match this page, each at an address derived from its holder's Quantum ID key`]);
+    if (t.backup && t.claimed.length) {
+      const h = await api(`/api/holders/${t.backup.id}`);
+      const rootOk = holdersRoot(h.holders) === h.fields.root;
+      const byWallet = new Map(h.holders.map(([o, a]) => [o, a]));
+      checks.push([rootOk, `The holder backup's list hashes to the root recorded on Edgenet (${h.holders.length} holders)`]);
+      if (t.backup.synced && !t.syncing) checks.push([t.claimed.every((x) => byWallet.get(x.wallet) === x.amount), 'Every twin balance equals what that wallet held in the backup']);
+      else checks.push([null, 'A sync to the latest backup is still on its way']);
+    }
+    const ok = checks.every(([x]) => x !== false);
+    out.innerHTML = `<p class="${ok ? 'ok' : 'bad'}"><b>${ok ? 'The twin checks out.' : 'The twin did not check out.'}</b></p><ul>${checks.map(checkLi).join('')}</ul>`;
+  } catch (e) { out.innerHTML = `<p class="bad">Could not check it: ${esc(e.message)}</p>`; } finally { btn.disabled = false; }
+}
+
+/* ───────────── quantum check: what a wallet has exposed, and a post-quantum claim on record (api/exposure.mjs) ───────────── */
+function quantumPage(arg) {
+  const w = arg || wallet.state()?.address || '';
+  return `<main class="wrap docs qpage">
+    <div class="pixels small" aria-hidden="true"></div>
+    <h1>Quantum check.</h1>
+    <p class="sub center">Is your wallet quantum-safe? No Solana wallet is. On Solana your address is your ed25519 public key, so it is public from day one. A large enough quantum computer running Shor's algorithm could work out the private key from the address alone. Check what a wallet has exposed, then put a post-quantum claim on record.</p>
+    <form class="panel qform" id="qform"><input name="w" value="${esc(w)}" placeholder="Solana wallet address" autocomplete="off" spellcheck="false" aria-label="Wallet address"><button class="btn">Check</button></form>
+    <div id="qout"></div>
+    <div class="faq">
+      <details><summary><span>Why is every Solana wallet exposed?</span><i aria-hidden="true"></i></summary><div class="ans"><p>Bitcoin hides a public key behind a hash until the coins are spent. Solana does not: the address you share is the public key itself. Ed25519 is safe against today's computers, but a large quantum computer breaks it, and the key it would attack is already public for every wallet.</p></div></details>
+      <details><summary><span>What does a claim do?</span><i aria-hidden="true"></i></summary><div class="ans"><p>Your wallet signs a statement naming your Quantum ID key and a fingerprint of everything it holds at one Solana slot. Your Quantum ID key signs the same record with ML-DSA-44, a post-quantum signature, in one Edgenet transaction, and the record is anchored on Solana mainnet through the transparency log. It is dated proof, made while ed25519 still holds, of which post-quantum key speaks for your wallet.</p></div></details>
+      <details><summary><span>Does it move anything?</span><i aria-hidden="true"></i></summary><div class="ans"><p>No. Your wallet only signs a message, which costs nothing and moves no funds. Edgenet's fee is paid by the painter.</p></div></details>
+      <details><summary><span>What are quantum twins?</span><i aria-hidden="true"></i></summary><div class="ans"><p>Every token launched on ${esc(BRAND.name)} has a twin on Edgenet. Once your wallet has a Quantum ID, your post-quantum address holds the same balance of each twin as your wallet held at the token's latest holder backup.</p></div></details>
+    </div>
+  </main>`;
+}
+async function loadQuantum(arg) {
+  const f = $('#qform'), out = $('#qout');
+  const run = async (w) => {
+    if (!w) { out.innerHTML = ''; return; }
+    out.innerHTML = '<p class="muted center">Reading the wallet from Solana…</p>';
+    let d, tw;
+    try { [d, tw] = await Promise.all([api(`/api/exposure?wallet=${encodeURIComponent(w)}`), api(`/api/twins?wallet=${encodeURIComponent(w)}`).catch(() => null)]); } catch (e) { out.innerHTML = `<p class="bad center">${esc(e.message)}</p>`; return; }
+    if (!out.isConnected) return;
+    if (location.pathname !== `/quantum/${w}`) history.replaceState(null, '', `/quantum/${w}`);
+    const sol = Number(d.lamports) / 1e9;
+    const top = d.tokens.slice(0, 20);
+    out.innerHTML = `<article class="panel qres">
+        <span class="pill failed">Exposed</span>
+        <div class="qbig"><b>${d.totalUsd ? usd(d.totalUsd) : `${sol.toFixed(2)} SOL`}</b><span>behind one public ed25519 key</span></div>
+        <div class="prows">
+          ${row('Wallet', `<span class="mono" title="${esc(d.wallet)}">${esc(short(d.wallet))}</span>`)}
+          ${row('Public key', 'the address itself, public')}
+          ${row('Signature', 'ed25519 · broken by a large quantum computer')}
+          ${row('SOL', `${sol.toLocaleString('en-US', { maximumFractionDigits: 4 })}${d.solValueUsd != null ? ` · ${usd(d.solValueUsd)}` : ''}`)}
+          ${row('Tokens', `${num(d.tokenCount)}${d.tokenCount ? ` · ${num(d.pricedCount)} with a market` : ''}`)}
+          ${row('Read at', `Solana slot ${num(d.slot)}`)}
+        </div>
+        ${top.length ? `<div class="qtokens">${top.map((t) => `<div class="lrow">${t.image ? `<img src="${esc(t.image)}" alt="" loading="lazy">` : '<i></i>'}<span><b>${t.symbol ? `$${esc(t.symbol)}` : esc(short(t.mint))}</b>${t.here ? ' <span class="qbadge" title="Launched on this site: it has a quantum twin on Edgenet">twin</span>' : ''}</span><span>${t.amount >= 1 ? t.amount.toLocaleString('en-US', { maximumFractionDigits: 2 }) : t.amount.toLocaleString('en-US', { maximumSignificantDigits: 3 })}</span><span>${t.valueUsd == null ? '–' : t.valueUsd < 1 ? '<$1' : usd(t.valueUsd)}</span></div>`).join('')}${d.tokens.length > top.length ? `<p class="small muted center">and ${num(d.tokens.length - top.length)} more</p>` : ''}</div>` : ''}
+      </article>
+      <article class="panel qclaim" id="qclaim"></article>
+      ${tw?.twins.length ? `<article class="panel"><h2>Quantum twins</h2><div class="twin-list">${tw.twins.map((x) => `<div class="lrow"><a href="/coin/${esc(x.mint)}"><b>$${esc(x.symbol)}</b></a><span>${tokAmount(x.backupAmount)} held</span><span>${x.state === 'mirrored' ? `${ext(x.twinUrl, 'twin')} ${tokAmount(x.twinAmount)}` : x.state === 'unclaimed' ? 'unclaimed' : 'syncing'}</span></div>`).join('')}</div>${tw.address ? '' : '<p class="small muted center"><a href="/id">Create a Quantum ID</a> for this wallet to claim its twins.</p>'}</article>` : ''}`;
+    drawClaim(d);
+  };
+  const drawClaim = (d) => {
+    const box = $('#qclaim');
+    if (!box) return;
+    const me = wallet.state()?.address;
+    const past = d.claims.map((x) => `<div class="entry"><div class="who"><span class="qbadge">Claim</span><small>Solana slot ${num(parseRecord(x.memo)['solana slot'])}</small><small class="t">${x.status === 'done' ? ago(x.at) : 'recording…'}</small></div>
+      <div class="links">${x.tx ? `${ext(x.txUrl, 'Edgenet')} · ${ext(`/api/claim/${x.id}`, 'holdings')} · <button class="linkbtn" data-vc="${x.id}">verify</button>` : ''}</div><div class="verify" id="vc-${x.id}" hidden></div></div>`).join('');
+    let action;
+    if (!me) action = '<div class="cta"><button class="btn" id="qconnect">Connect this wallet to claim it</button></div>';
+    else if (me !== d.wallet) action = `<p class="muted center">Connected: ${esc(short(me))}. Only the wallet itself can claim it. <a href="/quantum/${esc(me)}">Check your own wallet</a>.</p>`;
+    else if (!qid.local(me)) action = '<div class="cta"><a class="btn" href="/id">Create your Quantum ID first</a></div>';
+    else action = '<div class="cta"><button class="btn" id="qsign">Sign my claim</button></div><p class="muted center small" id="qmsg">Your wallet signs one message; nothing is spent.</p>';
+    box.innerHTML = `<h2>Post-quantum claim</h2>
+      <p>Put this wallet's answer on record: your wallet and your Quantum ID key both sign a statement naming that key and a fingerprint of everything the wallet holds now. It lands on Edgenet and is anchored on Solana mainnet.</p>
+      ${action}${past ? `<h3>On record</h3>${past}` : ''}`;
+    $('#qconnect')?.addEventListener('click', () => pickWallet().catch((e) => toast(e.message)));
+    $('#qsign')?.addEventListener('click', () => signClaim(d.wallet));
+    for (const b of $$('[data-vc]', box)) b.onclick = () => verifyClaim(d.claims.find((x) => String(x.id) === b.dataset.vc), b);
+  };
+  const signClaim = async (w) => {
+    const b = $('#qsign'), msg = $('#qmsg'); b.disabled = true;
+    try {
+      const k = qid.local(w);
+      msg.textContent = 'Reading your holdings at this slot…';
+      const s = await api('/api/claim/snapshot', { wallet: w });
+      const issued = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const text = claimStatement({ wallet: w, address: k.addressB58, issued, slot: s.slot, tokens: s.tokens, lamports: s.lamports, root: s.root, listUrl: s.listUrl });
+      msg.textContent = 'Sign the claim in your wallet…';
+      const sig = await wallet.signMessage(new TextEncoder().encode(text));
+      msg.textContent = 'Signing with your post-quantum key…';
+      await qid.act(api, w, PAINTER(), { kind: 'claim', snapshot: s.id, issued, walletSig: bs58.encode(sig) }, (memo) => memo.startsWith(`${text}\nwallet signature: `));
+      toast('Claim sent to Edgenet');
+      setTimeout(() => run(w), 2500);
+    } catch (e) { msg.textContent = e.message; b.disabled = false; }
+  };
+  const verifyClaim = (x, btn) => verifyRecord($(`#vc-${x.id}`), btn, x.tx, x.memo, x.address, (v) => {
+    const lines = v.text.split('\n'), sig = (lines.pop() || '').replace('wallet signature: ', '');
+    const f = parseRecord(lines.join('\n'));
+    let ok = false; try { ok = ed25519.verify(bs58.decode(sig), new TextEncoder().encode(lines.join('\n')), bs58.decode(f.wallet)); } catch {}
+    return [[ok, "The wallet's own signature over the claim is valid (ed25519, checked in your browser)"], [f['edgenet key'] === x.address, 'The claim names the same post-quantum key that signed it']];
+  }).then(async () => {
+    // and the holdings list hashes to the root in the claim
+    const c = await api(`/api/claim/${x.id}`).catch(() => null);
+    const ul = $(`#vc-${x.id} ul`);
+    if (c && ul) ul.insertAdjacentHTML('beforeend', checkLi([holdersRoot(c.holdings) === parseRecord(x.memo)['holdings root'], `The holdings list (${c.holdings.length} entries) hashes to the root in the claim`]));
+  });
+  f.addEventListener('submit', (e) => { e.preventDefault(); run(f.w.value.trim()); });
+  const w = arg || wallet.state()?.address;
+  if (w) run(w);
+  const off = wallet.onChange(() => { const d = $('#qclaim'); if (d && f.w.value.trim()) run(f.w.value.trim()); });
+  cleanup.push(off);
+}
+
 function download(name, text) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));

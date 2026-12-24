@@ -14,6 +14,7 @@ import { LOGO_DIR } from './images.mjs';
 import * as edge from '../lib/edge.js';
 import { imageToGrid, memoText } from '../lib/paint.js';
 import * as records from './records.mjs';
+import * as twins from './twins.mjs';
 
 const SEED_FILE = env('PAINTER_SEED_FILE', path.join(ROOT, 'keys', 'painter.seed'));
 const MIN_BALANCE = 0.05e9;
@@ -124,7 +125,10 @@ export async function tick() {
   if (sent) return settleSent(sent);
   const r = await paintNext();
   // nothing to paint: the next animation frame, certificate or holder backup (records.mjs)
-  return r === 'idle' ? records.tick(painter(), ensureFunds) : r;
+  if (r !== 'idle') return r;
+  // then the quantum twins (twins.mjs)
+  const x = await records.tick(painter(), ensureFunds);
+  return x === 'idle' ? twins.tick(painter(), ensureFunds) : x;
 }
 
 let running = false;

@@ -8,6 +8,8 @@
  *   canvas       a holder repaints up to 48 pixels of the token's block; the canvas is the painting plus every edit, in order
  *   announcement the token's launcher posts an update
  *   artsig       the token's launcher signs its painting (once)
+ *   claim        QUANTUM CLAIM: the wallet's holdings at one slot (api/exposure.mjs) and its Quantum ID key, the
+ *                statement signed by the wallet (ed25519) like an ID, the transaction by the ID key (ML-DSA-44)
  * Flow: prepare (the server builds the message; nothing is signed) → the browser checks the memo and signs with its key →
  * submit (the server checks that signature, adds the painter's, sends). A send is settled only on a positive chain answer.
  */
@@ -24,7 +26,8 @@ import * as sol from './sol.mjs';
 import * as edge from '../lib/edge.js';
 import { painter, ensureFunds } from './painter.mjs';
 import { TOKEN_2022 } from '../lib/pump.mjs';
-import { hasLink } from '../lib/records.js';
+import { hasLink, claimStatement } from '../lib/records.js';
+import * as exposure from './exposure.mjs';
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS pq_ids (
@@ -54,7 +57,7 @@ const COLS = 36, ROWS = 25;
 export const PALETTE = ['⬛', '⬜', '🟥', '🟧', '🟨', '🟩', '🟦', '🟪', '🟫'];
 const MAX_PIXELS = 48;
 const LIMITS = { // per wallet: [count, window ms]
-  id: [5, 3_600_000], guestbook: [1, 60_000], canvas: [1, 20_000], announcement: [3, 3_600_000], artsig: [3, 3_600_000],
+  id: [5, 3_600_000], claim: [3, 3_600_000], guestbook: [1, 60_000], canvas: [1, 20_000], announcement: [3, 3_600_000], artsig: [3, 3_600_000],
 };
 const GLOBAL_PER_HOUR = num('SOCIAL_PER_HOUR', 600);
 
@@ -112,6 +115,21 @@ export async function prepare(body) {
     try { sig = bs58.decode(String(body.walletSig || '')); } catch { sig = null; }
     if (!sig || sig.length !== 64 || !ed25519.verify(sig, new TextEncoder().encode(statement), bs58.decode(wallet))) throw new ApiError('The wallet signature does not match', 400);
     memo = `${statement}\nwallet signature: ${bs58.encode(sig)}`;
+  } else if (kind === 'claim') {
+    const id = linked(wallet);
+    if (!id) throw new ApiError('Create your Quantum ID first', 409);
+    if (id.address !== address) throw new ApiError('This browser holds a different key than your Quantum ID: link this one, or import your key backup', 409);
+    const snap = exposure.snapshotRow(body.snapshot);
+    if (!snap || snap.wallet !== wallet || now() - snap.created_at > 10 * 60_000) throw new ApiError('The holdings read is out of date, try again', 400);
+    const issued = String(body.issued || '');
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(issued) || !(Math.abs(now() - Date.parse(issued)) < 10 * 60_000)) throw new ApiError('The claim request is out of date, try again', 400);
+    const list = JSON.parse(snap.data);
+    const statement = claimStatement({ wallet, address, issued, slot: snap.slot, tokens: list.filter(([m]) => m !== 'So11111111111111111111111111111111111111112').length, lamports: snap.lamports, root: snap.root, listUrl: exposure.listUrl(snap.id) });
+    let sig;
+    try { sig = bs58.decode(String(body.walletSig || '')); } catch { sig = null; }
+    if (!sig || sig.length !== 64 || !ed25519.verify(sig, new TextEncoder().encode(statement), bs58.decode(wallet))) throw new ApiError('The wallet signature does not match', 400);
+    memo = `${statement}\nwallet signature: ${bs58.encode(sig)}`;
+    data.snapshot = snap.id;
   } else {
     const id = linked(wallet);
     if (!id) throw new ApiError('Create your Quantum ID first', 409);

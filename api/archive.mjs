@@ -67,6 +67,7 @@ const missing = (limit) => all(`
     SELECT paint_tx tx, 'painting' kind, mint ref, paint_slot slot FROM launches WHERE paint_status = 'painted' AND paint_tx IS NOT NULL
     UNION ALL SELECT tx, kind, mint, slot FROM edge_records WHERE status = 'done' AND tx IS NOT NULL
     UNION ALL SELECT tx, kind, COALESCE(mint, wallet), slot FROM pq_posts WHERE status = 'done' AND tx IS NOT NULL
+    UNION ALL SELECT tx, kind, mint, slot FROM twin_txs WHERE status = 'done' AND tx IS NOT NULL
   ) WHERE tx NOT IN (SELECT tx FROM edge_archive) LIMIT ?`, limit);
 
 /** Copies the log's own kept bytes (no network), then fetches what is left from Edgenet, a few at a time. */
@@ -92,7 +93,8 @@ export const counts = () => ({
   archived: one('SELECT COUNT(*) n FROM edge_archive').n,
   sent: one(`SELECT (SELECT COUNT(*) FROM launches WHERE paint_status = 'painted' AND paint_tx IS NOT NULL)
     + (SELECT COUNT(*) FROM edge_records WHERE status = 'done' AND tx IS NOT NULL)
-    + (SELECT COUNT(*) FROM pq_posts WHERE status = 'done' AND tx IS NOT NULL) n`).n,
+    + (SELECT COUNT(*) FROM pq_posts WHERE status = 'done' AND tx IS NOT NULL)
+    + (SELECT COUNT(*) FROM twin_txs WHERE status = 'done' AND tx IS NOT NULL) n`).n,
 });
 
 /** Where a link to an Edgenet transaction goes: the explorer while its cluster runs, else this site's archived copy. */

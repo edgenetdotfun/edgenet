@@ -20,6 +20,8 @@ import * as vanity from './vanity.mjs';
 import { ipKey } from './ip.mjs';
 import * as stats from './stats.mjs';
 import * as splits from './splits.mjs';
+import * as twins from './twins.mjs';
+import * as exposure from './exposure.mjs';
 import * as og from './og.mjs';
 import * as archive from './archive.mjs';
 import * as edge from '../lib/edge.js';
@@ -151,6 +153,22 @@ route('GET', '/api/coins/:mint/edgenet-logo', async ({ params, res, ip }) => {
   send(res, 200, out.bytes, { 'content-type': out.mime, 'cache-control': 'public, max-age=86400' });
 });
 route('GET', '/api/gallery', async () => coins.gallery());
+// quantum twins on Edgenet (api/twins.mjs)
+route('GET', '/api/coins/:mint/twin', async ({ params }) => ({ twin: twins.forToken(String(params.mint), painter.painter().addressB58) }));
+route('GET', '/api/twins', async ({ query, ip }) => { limit(ip, 'twins', 300, 600_000); const w = String(query.get('wallet') || ''); if (!sol.isKey(w)) throw new ApiError('Not a Solana wallet address', 400); return twins.forWallet(w, painter.painter().addressB58); });
+route('GET', '/api/twin/:file', async ({ params }) => {
+  const m = twins.metadata(String(params.file).replace(/\.json$/, ''));
+  if (!m) throw new ApiError('No such token here', 404);
+  return m;
+});
+// quantum exposure check + claim (api/exposure.mjs; the claim itself is signed through /api/pq/prepare, kind 'claim')
+route('GET', '/api/exposure', async ({ query, ip }) => { limit(ip, 'exposure', 30, 600_000); return exposure.check(String(query.get('wallet') || '')); });
+route('POST', '/api/claim/snapshot', async ({ body }) => exposure.snapshot(String(body.wallet || '')), { limit: ['claimsnap', 10, 600_000] });
+route('GET', '/api/claim/:id', async ({ params }) => {
+  const c = exposure.claimView(String(params.id));
+  if (!c) throw new ApiError('No such claim', 404);
+  return c;
+});
 route('GET', '/api/coins/:mint/community', async ({ params }) => social.forToken(String(params.mint)));
 route('GET', '/api/pq/id', async ({ query }) => social.idOf(String(query.get('wallet') || '')));
 route('POST', '/api/pq/prepare', async ({ body }) => social.prepare(body || {}), { limit: ['pqprep', 60, 600_000] });
@@ -302,3 +320,4 @@ painter.start();
 records.start();
 edgelog.start();
 social.start();
+twins.start();

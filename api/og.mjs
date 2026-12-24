@@ -85,7 +85,7 @@ export async function card(mint) {
 
 // An Edgenet transaction link (/tx/<sig>) posted anywhere shows what it holds: its token's painting, the kind of record,
 // its block and cluster, and its ML-DSA-44 signature, checked here from the archived bytes before the card says so.
-const KIND = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature', log: 'Log checkpoint' };
+const KIND = { painting: 'Painting', frame: 'Animation frame', cert: 'Certificate', split: 'Fee split', message: 'Message', holders: 'Holder backup', shard: 'Logo piece', manifest: 'Logo manifest', id: 'Quantum ID', guestbook: 'Guestbook', canvas: 'Canvas', announcement: 'Announcement', artsig: 'Art signature', log: 'Log checkpoint', twin: 'Quantum twin', 'twin-sync': 'Twin sync', claim: 'Quantum claim' };
 const kindName = (k) => KIND[k] || 'Edgenet record';
 const shortSig = (s) => `${s.slice(0, 6)}…${s.slice(-6)}`;
 // a record that belongs to no token: a pixel check mark in place of a painting

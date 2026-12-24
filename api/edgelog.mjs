@@ -68,6 +68,7 @@ function pending(limit) {
       SELECT paint_tx tx, 'painting' kind, mint ref, paint_slot slot, painted_at at FROM launches WHERE paint_status = 'painted' AND paint_tx IS NOT NULL
       UNION ALL SELECT tx, kind, mint, slot, done_at FROM edge_records WHERE status = 'done' AND tx IS NOT NULL AND kind != 'log'
       UNION ALL SELECT tx, kind, COALESCE(mint, wallet), slot, done_at FROM pq_posts WHERE status = 'done' AND tx IS NOT NULL
+      UNION ALL SELECT tx, kind, mint, slot, done_at FROM twin_txs WHERE status = 'done' AND tx IS NOT NULL
     ) c WHERE NOT EXISTS (SELECT 1 FROM edge_log l WHERE l.tx = c.tx) ORDER BY slot, at, tx LIMIT ?`, limit);
 }
 
